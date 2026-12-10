@@ -6,7 +6,6 @@ any host outside the RoE. Output is normalised into `assets` and `people` rows.
 from __future__ import annotations
 
 import csv
-import io
 import json
 import re
 import time

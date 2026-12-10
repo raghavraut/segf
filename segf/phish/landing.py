@@ -13,9 +13,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
-import html
 import os
-import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,7 +22,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from ..db import Store
 from ..net.web import HttpServer, Request, Response, Router
-from ..util import log, now
+from ..util import log
 
 TEMPLATES = Path(__file__).with_name("templates")
 PIXEL = base64.b64decode(
@@ -86,6 +84,14 @@ class Landing:
     def __init__(self, store: Store, cfg: LandingConfig) -> None:
         self.store = store
         self.cfg = cfg
+        if cfg.theme not in ("login", "doc", "clickfix", "device", "bitb"):
+            raise ValueError(f"unknown landing theme {cfg.theme!r}")
+        if cfg.theme == "clickfix" and not (cfg.clickfix_command or "").strip():
+            raise ValueError("theme=clickfix requires a non-empty clickfix_command")
+        import re as _re
+
+        if not _re.fullmatch(r"#[0-9a-fA-F]{6}", cfg.accent or ""):
+            cfg.accent = "#0f6cbd"
         preset = IDP_PRESETS.get(cfg.idp or "generic")
         if preset:
             if cfg.brand == "Contoso":
@@ -98,9 +104,28 @@ class Landing:
                 raise SystemExit(f"engagement '{cfg.engagement}' not found; create it first")
             self.campaign = store.campaign(cfg.campaign, int(eng["id"]))
         else:
+            named = store.campaigns_named(cfg.campaign)
+            if len(named) > 1:
+                raise SystemExit(
+                    f"campaign name {cfg.campaign!r} exists in {len(named)} engagements; "
+                    "pass --engagement to disambiguate")
             self.campaign = store.campaign(cfg.campaign)
         if not self.campaign:
             raise SystemExit(f"campaign '{cfg.campaign}' not found; create it first")
+        # Engagement window parsed from the stored scope summary; captures
+        # outside the window are refused (see _in_window).
+        self._win_start = self._win_end = None
+        try:
+            eng_row = store._one("SELECT scope_json FROM engagements WHERE id=?",
+                                 (int(self.campaign["engagement_id"]),))
+            import json as _json
+            from ..util import parse_ts as _parse_ts
+
+            _win = (_json.loads(eng_row["scope_json"] or "{}") if eng_row else {}).get("window") or []
+            if len(_win) == 2:
+                self._win_start, self._win_end = _parse_ts(_win[0]), _parse_ts(_win[1])
+        except Exception:
+            self._win_start = self._win_end = None
         self.env = Environment(
             loader=FileSystemLoader(str(TEMPLATES)),
             autoescape=select_autoescape(["html"]),
@@ -119,6 +144,20 @@ class Landing:
                        ua=req.ua[:80], path=req.path)
             return Response.text("not found", 404)
         return None
+
+    def _in_window(self) -> bool:
+        if self._win_start is None or self._win_end is None:
+            return True
+        import datetime as _dt
+
+        now = _dt.datetime.now(_dt.timezone.utc)
+        start = self._win_start if self._win_start.tzinfo else self._win_start.replace(tzinfo=_dt.timezone.utc)
+        end = self._win_end if self._win_end.tzinfo else self._win_end.replace(tzinfo=_dt.timezone.utc)
+        return start <= now <= end
+
+    def _window_response(self) -> Response:
+        return self._render("error.html", title="This link has expired",
+                            message="This engagement window has closed. Please contact your service desk.")
 
     # ------------------------------------------------------------------ helpers
     def _token(self, req: Request, params: dict[str, str]) -> str:
@@ -143,14 +182,21 @@ class Landing:
         target = self._target(tok)
         if not target or tok == "preview":
             return
+        if not self._in_window():
+            log().warn("landing", "capture refused outside engagement window", kind=kind, ip=req.remote_ip)
+            return
         campaign_id = int(target["campaign_id"])
-        if kind in ("open", "click", "credentials", "otp") and \
-                self.store.capture_exists(campaign_id, tok, kind):
-            return  # one capture per recipient per transition (scanner safe)
-        self.store.add_capture(
-            campaign_id=campaign_id, kind=kind, data=data or {}, token_=tok,
-            person_id=target["person_id"], ip=req.remote_ip, ua=req.ua[:250],
-        )
+        if kind in ("open", "click", "credentials", "otp"):
+            inserted = self.store.add_capture_once(
+                campaign_id=campaign_id, kind=kind, data=data or {}, token_=tok,
+                person_id=target["person_id"], ip=req.remote_ip, ua=req.ua[:250])
+            if not inserted:
+                return  # one capture per recipient per transition (scanner safe)
+        else:
+            self.store.add_capture(
+                campaign_id=campaign_id, kind=kind, data=data or {}, token_=tok,
+                person_id=target["person_id"], ip=req.remote_ip, ua=req.ua[:250],
+            )
         self.store.event("INFO", "landing", f"{kind} captured",
                          {"token": tok, "ip": req.remote_ip},
                          engagement_id=int(target.get("engagement_id") or self.campaign["engagement_id"]))
@@ -169,7 +215,7 @@ class Landing:
 
         @r.route("GET", "/health")
         def health(req: Request, p: dict) -> Response:
-            return Response.json({"ok": True, "campaign": self.cfg.campaign})
+            return Response.json({"ok": True})
 
         @r.route("GET", "/")
         def root(req: Request, p: dict) -> Response:
@@ -182,8 +228,9 @@ class Landing:
         def pixel(req: Request, p: dict) -> Response:
             if self.cfg.block_scanners and is_scanner_ua(req.ua):
                 return Response(200, PIXEL, {"Content-Type": "image/gif", "Cache-Control": "no-store"})
-            self.store.mark_target(p["token"], "opened_at")
-            self._record(p["token"], "open", req)
+            if self._in_window() and self._target(p["token"]):
+                self.store.mark_target(p["token"], "opened_at")
+                self._record(p["token"], "open", req)
             return Response(200, PIXEL, {"Content-Type": "image/gif", "Cache-Control": "no-store"})
 
         @r.route("GET", r"/t/(?P<token>[a-z0-9]+)")
@@ -196,6 +243,8 @@ class Landing:
             if not target:
                 return self._render("error.html", title="Link not found",
                                     message="This link is not valid or has expired.")
+            if not self._in_window():
+                return self._window_response()
             self.store.mark_target(tok, "clicked_at")
             self._record(tok, "click", req)
             first = (target.get("name") or "").split(" ")[0] or target["email"].split("@")[0]
@@ -204,10 +253,38 @@ class Landing:
                 resp = self._render("clickfix.html", brand=self.cfg.brand, accent=self.cfg.accent,
                                     clickfix_command=command, clickfix_os=self.cfg.clickfix_os)
             elif self.cfg.theme == "device":
-                flow = self.store.pending_token_for_person(int(target["person_id"]))
+                import datetime as _dt
+                import json as _json
+                import urllib.parse as _up
+
+                flow = self.store.pending_token_for_person(
+                    int(target["person_id"]), campaign_id=int(self.campaign["id"]),
+                    target_token=tok, kind="device_pending")
+                user_code, verif, completed = "", "", False
+                if flow:
+                    meta = {}
+                    try:
+                        meta = _json.loads(flow.get("meta") or "{}")
+                    except Exception:
+                        meta = {}
+                    created = None
+                    try:
+                        created = _dt.datetime.fromisoformat(str(flow.get("created_at") or ""))
+                    except ValueError:
+                        created = None
+                    expires_in = int(meta.get("expires_in") or 900)
+                    expired = created is not None and created.tzinfo is not None and \
+                        _dt.datetime.now(_dt.timezone.utc) > created + _dt.timedelta(seconds=expires_in)
+                    if not expired:
+                        user_code = flow.get("user_code") or ""
+                        cand = flow.get("verification_uri") or ""
+                        parsed = _up.urlsplit(cand)
+                        verif = cand if parsed.scheme in ("http", "https") else ""
+                if not user_code:
+                    completed = self.store.latest_token_for_person(int(target["person_id"])) is not None
                 resp = self._render("device.html", brand=self.cfg.brand, accent=self.cfg.accent,
-                                    user_code=flow["user_code"] if flow else "",
-                                    verification_uri=(flow["verification_uri"] if flow else ""))
+                                    user_code=user_code, verification_uri=verif,
+                                    completed=completed)
             elif self.cfg.theme == "bitb":
                 resp = self._render("bitb.html", brand=self.cfg.brand, accent=self.cfg.accent,
                                     product=self.cfg.product, token=tok,
@@ -253,6 +330,8 @@ class Landing:
             if not target:
                 return self._render("error.html", title="Session expired",
                                     message="Please reopen the link from your email.")
+            if not self._in_window():
+                return self._window_response()
             creds = {"login": form.get("login", ""), "password": form.get("password", ""),
                      "path": req.path}
             if not creds["login"].strip() or not creds["password"]:
@@ -294,14 +373,34 @@ class Landing:
                            ip=req.remote_ip, error=err[:60])
                 return self._render("error.html", title="Sign-in could not be completed",
                                     message="Please reopen the link from your email and try again.")
+            if int(row["engagement_id"]) != int(self.campaign["engagement_id"]):
+                log().warn("landing", "oauth callback state belongs to another engagement",
+                           ip=req.remote_ip)
+                return self._render("error.html", title="Sign-in could not be completed",
+                                    message="Please reopen the link from your email and try again.")
+            if row.get("campaign_id") is not None and int(row["campaign_id"]) != int(self.campaign["id"]):
+                log().warn("landing", "oauth callback state belongs to another campaign",
+                           ip=req.remote_ip)
+                return self._render("error.html", title="Sign-in could not be completed",
+                                    message="Please reopen the link from your email and try again.")
+            if not self._in_window():
+                return self._window_response()
             if not code:
                 return self._render("error.html", title="Sign-in could not be completed",
                                     message="The identity provider did not return an authorization code.")
+            claimed = self.store.claim_token_record(int(row["id"]))
+            if claimed is None:
+                log().warn("landing", "oauth callback lost redemption race", ip=req.remote_ip)
+                return self._render("error.html", title="Sign-in could not be completed",
+                                    message="Please reopen the link from your email and try again.")
             from ..identity.consent import redeem_consent_code
 
-            secret = os.environ.get(self.cfg.oauth_secret_env or "", "")
+            env_name = self.cfg.oauth_secret_env or ""
+            if env_name and env_name not in os.environ:
+                log().warn("landing", f"oauth client secret env var {env_name} is not set")
+            secret = os.environ.get(env_name, "")
             try:
-                redeem_consent_code(self.store, row, code, client_secret=secret,
+                redeem_consent_code(self.store, claimed, code, client_secret=secret,
                                     endpoint_base=self.cfg.idp_base)
             except Exception as exc:
                 log().warn("landing", f"oauth code redemption failed: {exc}", ip=req.remote_ip)
@@ -320,10 +419,16 @@ class Landing:
 
         @r.route("GET", r"/o/(?P<token>[a-z0-9]+)")
         def outbound(req: Request, p: dict) -> Response:
+            if not self._target(p["token"]):
+                return self._render("error.html", title="Link not found",
+                                    message="This link is not valid or has expired.")
             return Response.redirect(self.cfg.redirect_after or "/o/expired")
 
         @r.route("GET", r"/mfa")
         def mfa_page(req: Request, p: dict) -> Response:
+            blocked = self._scanner_blocked(req)
+            if blocked:
+                return blocked
             tok = self._token(req, p)
             target = self._target(tok)
             if not target:
@@ -334,11 +439,16 @@ class Landing:
 
         @r.route("POST", r"/mfa")
         def mfa_post(req: Request, p: dict) -> Response:
+            blocked = self._scanner_blocked(req)
+            if blocked:
+                return blocked
             form = req.form
             tok = form.get("t", "") or self._token(req, p)
             target = self._target(tok)
             if not target:
                 return self._render("error.html", title="Session expired")
+            if not self._in_window():
+                return self._window_response()
             code = (form.get("code") or form.get("otp") or "").strip()
             if not code:
                 return self._render("mfa.html", brand=self.cfg.brand, token=tok,
@@ -363,6 +473,9 @@ class Landing:
     # ------------------------------------------------------------------ lifecycle
     def start(self):
         return self.server.start()
+
+    def stop(self) -> None:
+        self.server.stop()
 
     def serve_forever(self) -> None:
         self.server.serve_forever()

@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .util import ScopeError, UTC, domain_of, log, parse_ts, within_window
+from .util import ScopeError, UTC, domain_of, parse_ts, within_window
 
 
 def canon_host(value: str, *, allow_glob: bool = False) -> str:

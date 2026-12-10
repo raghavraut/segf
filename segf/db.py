@@ -149,6 +149,8 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 CREATE INDEX IF NOT EXISTS idx_targets_campaign ON targets(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_captures_campaign ON captures(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_session ON c2_tasks(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_oauth_state ON oauth_tokens(state);
+CREATE INDEX IF NOT EXISTS idx_oauth_person_status ON oauth_tokens(person_id, status);
 """
 
 
@@ -176,6 +178,13 @@ class Store:
                     except sqlite3.OperationalError:
                         pass  # another process added it first
             self._conn.commit()
+        # DB holds live refresh tokens; tighten permissions where supported.
+        try:
+            import os as _os
+
+            _os.chmod(self.path, 0o600)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ plumbing
     def close(self) -> None:
@@ -322,6 +331,10 @@ class Store:
             return self._one("SELECT * FROM campaigns WHERE engagement_id=? AND name=?", (engagement_id, name))
         return self._one("SELECT * FROM campaigns WHERE name=? ORDER BY id DESC LIMIT 1", (name,))
 
+    def campaigns_named(self, name: str) -> list[dict[str, Any]]:
+        """All campaigns with this name across engagements (ambiguity checks)."""
+        return self._rows("SELECT * FROM campaigns WHERE name=? ORDER BY id", (name,))
+
     def claim_campaign(self, campaign_id: int) -> bool:
         """Conditional draft/partially_sent -> sending transition. True if this caller claimed it."""
         cur = self._exec(
@@ -401,6 +414,21 @@ class Store:
             "SELECT 1 one FROM captures WHERE campaign_id=? AND token=? AND kind=? LIMIT 1",
             (campaign_id, token_, kind),
         ) is not None
+
+    def add_capture_once(self, campaign_id: int, kind: str, data: dict, token_: str = "",
+                         person_id: int | None = None, ip: str = "", ua: str = "") -> bool:
+        """Atomic dedupe insert for (campaign, token, kind): one capture per
+        recipient transition even under concurrent hits. Returns True if inserted."""
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO captures(campaign_id, person_id, token, kind, remote_ip, user_agent, data, ts)
+                   SELECT ?,?,?,?,?,?,?,?
+                   WHERE NOT EXISTS (SELECT 1 FROM captures WHERE campaign_id=? AND token=? AND kind=?)""",
+                (campaign_id, person_id, token_, kind, ip, ua,
+                 json.dumps(data, ensure_ascii=False), now(), campaign_id, token_, kind),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
 
     # ------------------------------------------------------------------ c2
     def create_session(self, engagement_id: int, key_b64: str, host_label: str = "",
@@ -535,12 +563,40 @@ class Store:
     def token_by_state(self, state: str) -> dict[str, Any] | None:
         if not state:
             return None
-        return self._one("SELECT * FROM oauth_tokens WHERE state=? AND status='pending' ORDER BY id DESC LIMIT 1", (state,))
+        import datetime as _dt
 
-    def pending_token_for_person(self, person_id: int) -> dict[str, Any] | None:
+        cutoff = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=24)).isoformat(timespec="seconds")
         return self._one(
-            "SELECT * FROM oauth_tokens WHERE person_id=? AND status='pending' ORDER BY id DESC LIMIT 1",
-            (person_id,))
+            "SELECT * FROM oauth_tokens WHERE state=? AND status='pending' AND created_at>=? ORDER BY id DESC LIMIT 1",
+            (state, cutoff))
+
+    def claim_token_record(self, token_id: int) -> dict[str, Any] | None:
+        """Atomically pending -> redeeming. Returns the pre-claim row (state and
+        verifier included) to exactly one caller; others get None."""
+        with self._lock:
+            _r = self._conn.execute("SELECT * FROM oauth_tokens WHERE id=?", (token_id,)).fetchone()
+            row = dict(_r) if _r else None
+            if not row or row.get("status") != "pending":
+                return None
+            cur = self._conn.execute(
+                "UPDATE oauth_tokens SET status='redeeming', updated_at=? WHERE id=? AND status='pending'",
+                (now(), token_id))
+            self._conn.commit()
+            if cur.rowcount != 1:
+                return None
+            return row
+
+    def pending_token_for_person(self, person_id: int, *, campaign_id: int | None = None,
+                                 target_token: str = "", kind: str = "device_pending") -> dict[str, Any] | None:
+        sql = "SELECT * FROM oauth_tokens WHERE person_id=? AND status='pending' AND kind=?"
+        args: list[Any] = [person_id, kind]
+        if campaign_id is not None:
+            sql += " AND campaign_id=?"
+            args.append(campaign_id)
+        if target_token:
+            sql += " AND target_token=?"
+            args.append(target_token)
+        return self._one(sql + " ORDER BY id DESC LIMIT 1", args)
 
     def latest_token_for_person(self, person_id: int, provider: str | None = None) -> dict[str, Any] | None:
         sql = "SELECT * FROM oauth_tokens WHERE person_id=? AND status='complete' AND access_token!=''"

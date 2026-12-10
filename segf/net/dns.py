@@ -14,12 +14,11 @@ import base64
 import binascii
 import json
 import os
-import random
 import socket
 import struct
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 QTYPE = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "PTR": 12, "MX": 15, "TXT": 16,
@@ -131,7 +130,6 @@ def parse_response(msg: bytes) -> dict[str, Any]:
             if off + rdlen > len(msg):
                 return res
             rdata = msg[off:off + rdlen]
-            rdata_start = off
             off += rdlen
             tname = QTYPE_REV.get(rtype, str(rtype))
             try:

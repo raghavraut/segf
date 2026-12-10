@@ -28,7 +28,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from ..util import UTC, log, proxies_dict, ua
+from ..util import UTC, proxies_dict, ua
 
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 

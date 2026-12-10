@@ -9,7 +9,6 @@ when configured, so Graph calls originate geo-matched to the victim.
 from __future__ import annotations
 
 import base64
-import json
 from typing import Any
 
 from ..util import proxies_dict, ua
@@ -171,10 +170,11 @@ class GraphClient(_BaseClient):
         import requests
 
         url = f"{self.base_url}/me/drive/root:/{name}:/content"
-        r = requests.put(url, data=text.encode("utf-8"), timeout=self.timeout,
-                         proxies=self.proxies,
-                         headers={"Authorization": f"Bearer {self.access_token}",
-                                  "Content-Type": "text/plain", "User-Agent": ua()})
+        put = self.session.put if self.session is not None else requests.put
+        r = put(url, data=text.encode("utf-8"), timeout=self.timeout,
+                proxies=self.proxies,
+                headers={"Authorization": f"Bearer {self.access_token}",
+                         "Content-Type": "text/plain", "User-Agent": ua()})
         try:
             payload = r.json()
         except Exception:

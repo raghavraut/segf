@@ -153,9 +153,12 @@ def _execute_step(client: Any, action: str, params: dict[str, Any]) -> Any:
         to = params.get("to") or []
         if isinstance(to, str):
             to = [to]
+        if is_graph:
+            return client.send_mail(to=list(to), subject=str(params.get("subject") or ""),
+                                    body_text=str(params.get("body_text") or params.get("body") or ""),
+                                    body_html=str(params.get("body_html") or ""))
         return client.send_mail(to=list(to), subject=str(params.get("subject") or ""),
-                                body_text=str(params.get("body_text") or params.get("body") or ""),
-                                body_html=str(params.get("body_html") or ""))
+                                body_text=str(params.get("body_text") or params.get("body") or ""))
     if action == "reply_message":
         if not is_graph:
             # Gmail has no reply endpoint in this client; emulate with threaded send fields omitted.
@@ -232,9 +235,22 @@ def run_playbook(store: Store, scope: Scope, token_row: dict[str, Any], playbook
         scope.check_window()
     row = token_row
     if live:
-        row = ensure_fresh_token(store, row, client_secret=client_secret,
-                                 proxies=proxies, endpoint_base=endpoint_base)
-        store.update_token_record(int(row["id"]), last_used_at=None)
+        if (row.get("provider") or "").lower() not in ("microsoft", "google"):
+            raise ScopeError(
+                f"playbook execution requires a Microsoft Graph or Google token row, "
+                f"got provider {row.get('provider')!r} (Okta tokens have no Graph/Gmail surface here)")
+        try:
+            row = ensure_fresh_token(store, row, client_secret=client_secret,
+                                     proxies=proxies, endpoint_base=endpoint_base)
+        except ScopeError:
+            raise
+        except Exception as exc:
+            log().warn("tokenops", f"token refresh failed for row {row.get('id')}: {exc}")
+            return {"playbook": spec.get("name", ""), "token_id": int(row["id"]),
+                    "provider": row.get("provider", ""), "kind": row.get("kind", ""),
+                    "live": live, "steps": [], "ok": 0, "status": "error",
+                    "detail": f"token refresh failed: {type(exc).__name__}: {exc}"[:300],
+                    "access": redact_secret(row.get("access_token") or "")}
         from ..util import now as _now
         store.update_token_record(int(row["id"]), last_used_at=_now())
     client = _client_for(row, proxies=proxies, graph_base=graph_base, gmail_base=gmail_base) if live else None

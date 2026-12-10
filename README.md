@@ -263,7 +263,7 @@ systems you are contracted to test, within the signed RoE.
 ## Tests
 
 ```bash
-python tests/test_smoke.py     # 106 checks, loopback only, temp DB (incl. live PS/C# beacon, fake-IdP device-code/consent, fake-Graph playbook, AiTM/DNS flows where the host allows)
+python tests/test_smoke.py     # 133 checks, loopback only, temp DB (incl. live PS/C# beacon, fake-IdP device-code/consent, fake-Graph playbook, AiTM/DNS flows where the host allows)
 ```
 
 Covers scope gates, import/scoring, DNS codec, DKIM, pretext rendering,

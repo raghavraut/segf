@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-import socketserver
 import ssl
 import threading
 import urllib.parse

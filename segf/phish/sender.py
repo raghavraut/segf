@@ -59,13 +59,56 @@ def _resolve_campaign(store: Store, scope: Scope, campaign_name: str) -> tuple[d
     return camp, eng
 
 
+def _check_infra_age(scope: Scope, domains: Any) -> None:
+    """Fail-closed RDAP age gate (IP literals skipped: no registrable domain)."""
+    if scope.min_infra_age_days <= 0:
+        return
+    import ipaddress
+
+    from ..infra.age import check_domain_age, registrable_domain
+
+    seen: set[str] = set()
+    for dom in domains or []:
+        dom = str(dom or "").strip().lower()
+        if not dom or "@" in dom:
+            dom = dom.rsplit("@", 1)[-1] if "@" in dom else dom
+        if not dom:
+            continue
+        try:
+            ipaddress.ip_address(dom.split(":")[0].strip("[]"))
+            continue
+        except ValueError:
+            pass
+        reg = registrable_domain(dom)
+        if reg in seen:
+            continue
+        seen.add(reg)
+        res = check_domain_age(reg, scope.min_infra_age_days)
+        if res["age_days"] is None:
+            raise ScopeError(
+                f"cannot verify age of domain {reg} (RDAP lookup failed); "
+                f"min_infra_age_days={scope.min_infra_age_days} fails closed — retry or lower the RoE minimum")
+        if not res["ok"]:
+            raise ScopeError(
+                f"domain {reg} is {res['age_days']}d old "
+                f"(< min_infra_age_days={scope.min_infra_age_days}); age the infrastructure or lower the RoE minimum")
+
+
 def build_drafts(store: Store, scope: Scope, campaign_name: str, *, base_url: str,
                  limit: int = 0, min_score: float = 0.0, mint: bool = True,
-                 sender_domain: str | None = None) -> list[dict[str, Any]]:
+                 sender_domain: str | None = None, authorization: str | None = None) -> list[dict[str, Any]]:
     camp, eng = _resolve_campaign(store, scope, campaign_name)
     lib = Library()
     pretext = lib.get(camp["pretext_id"])
     scope.check_channel(pretext["channel"])
+    if mint and authorization is not None:
+        # Minting live tokens is a consequential action: same gates as sending.
+        scope.check_live_authorization(authorization)
+        scope.check_window()
+        scope.check_send_hours()
+        import urllib.parse as _up
+
+        _check_infra_age(scope, [_up.urlsplit(base_url).hostname or "", sender_domain or ""])
     if pretext["channel"] != "email":
         raise ScopeError(f"pretext channel '{pretext['channel']}' is not delivered by the mail sender")
 
@@ -166,21 +209,17 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
         from ..net.mailcheck import validate_sender_alignment
         validate_sender_alignment(from_addr, dkim_domain)
 
-    # Fresh-domain guard: a domain younger than the RoE minimum trips gateway
-    # new-domain heuristics regardless of authentication quality.
-    if not dry_run and scope.min_infra_age_days > 0:
+    # Fresh-domain guard (fail-closed): check the ACTUAL From domain, DKIM d=,
+    # Reply-To and landing host — never a caller-supplied label that could mask them.
+    if not dry_run:
         import urllib.parse
 
-        from ..infra.age import check_domain_age
-        landing_host = urllib.parse.urlsplit(base_url).hostname or ""
-        for dom in {d for d in (landing_host, env_domain) if d}:
-            age_check = check_domain_age(dom, scope.min_infra_age_days)
-            if age_check["age_days"] is None:
-                log().warn("sender", f"domain age unknown for {age_check['domain']}; proceeding")
-            elif not age_check["ok"]:
-                raise ScopeError(
-                    f"domain {age_check['domain']} is {age_check['age_days']}d old "
-                    f"(< min_infra_age_days={scope.min_infra_age_days}); age the infrastructure or lower the RoE minimum")
+        _check_infra_age(scope, [
+            urllib.parse.urlsplit(base_url).hostname or "",
+            from_addr.rsplit("@", 1)[-1] if "@" in from_addr else "",
+            dkim_domain,
+            reply_to.rsplit("@", 1)[-1] if "@" in (reply_to or "") else "",
+        ])
 
     mail_preflight: dict[str, Any] | None = None
     if not dry_run and (strict_mail or dkim is not None):
@@ -194,7 +233,8 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
             raise ScopeError("mail preflight failed (strict): " + "; ".join(mail_preflight["issues"]))
 
     drafts = build_drafts(store, scope, campaign_name, base_url=base_url, limit=limit,
-                          mint=not dry_run, sender_domain=env_domain or None)
+                          mint=not dry_run, sender_domain=env_domain or None,
+                          authorization=None if dry_run else authorization)
     if dry_run:
         pending = drafts
     else:

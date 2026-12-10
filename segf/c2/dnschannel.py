@@ -1,7 +1,6 @@
 """DNS TXT fallback channel: authoritative server bound to a delegated zone."""
 from __future__ import annotations
 
-import argparse
 import sys
 
 from ..db import Store

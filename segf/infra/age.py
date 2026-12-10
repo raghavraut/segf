@@ -44,6 +44,14 @@ def registrable_domain(host: str) -> str:
 
 def domain_age_days(domain: str, *, fetcher: Callable[[str], dict[str, Any]] | None = None,
                     use_cache: bool = True) -> int | None:
+    import ipaddress
+
+    raw = (domain or "").strip().lower()
+    try:
+        ipaddress.ip_address(raw.split(":")[0].strip("[]"))
+        return None  # IP literals have no RDAP domain age
+    except ValueError:
+        pass
     dom = registrable_domain(domain)
     if not dom:
         return None
@@ -60,16 +68,23 @@ def domain_age_days(domain: str, *, fetcher: Callable[[str], dict[str, Any]] | N
                              headers={"Accept": "application/rdap+json"})
             payload = r.json() if r.status_code == 200 else {}
         age = parse_rdap_age(payload or {})
-    except Exception as exc:  # RDAP is best-effort; unknown age never blocks alone
+    except Exception as exc:  # RDAP is best-effort at this layer; callers decide policy
         log().warn("infra", f"domain age lookup failed for {dom}: {exc}")
         age = None
-    if use_cache:
+    if use_cache and age is not None:  # never cache a transient miss as "unknown forever"
         _cache[dom] = age
     return age
 
 
 def check_domain_age(domain: str, min_days: int, *, fetcher: Callable[[str], dict[str, Any]] | None = None) -> dict[str, Any]:
     age = domain_age_days(domain, fetcher=fetcher)
-    ok = age is None or age >= min_days
-    return {"domain": registrable_domain(domain), "age_days": age,
-            "min_age_days": min_days, "ok": ok}
+    # Fail-closed when a minimum is configured: unknown age does not pass.
+    ok = age is not None and age >= min_days if min_days > 0 else True
+    import ipaddress
+
+    try:
+        ipaddress.ip_address((domain or "").strip().lower().split(":")[0].strip("[]"))
+        label = domain
+    except ValueError:
+        label = registrable_domain(domain)
+    return {"domain": label, "age_days": age, "min_age_days": min_days, "ok": ok}

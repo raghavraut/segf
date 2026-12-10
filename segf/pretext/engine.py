@@ -9,7 +9,6 @@ import datetime as dt
 import hashlib
 import json
 import os
-import random
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +16,7 @@ from typing import Any
 
 import requests
 
-from ..util import UTC, human_delay, log, render, ua
+from ..util import UTC, human_delay, render
 
 LIB_PATH = Path(__file__).with_name("library.json")
 

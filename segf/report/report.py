@@ -25,28 +25,93 @@ def _sha12(value: str) -> str:
     return hashlib.sha256(str(value).encode()).hexdigest()[:12]
 
 
+import re as _re_report
+
+_SECRET_KEY_RE = _re_report.compile(
+    r"(password|passwd|secret|access_?token|refresh_?token|id_?token|authorization|"
+    r"cookie|device_?code|code_?verifier|user_?code|otp|session_?key|api_?key)", _re_report.IGNORECASE)
+_URL_IN_TEXT_RE = _re_report.compile(r"https?://[^\s\"'<>]+")
+_JWT_RE = _re_report.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+_LONG_B64_RE = _re_report.compile(r"[A-Za-z0-9+/=_-]{120,}")
+
+
+def _strip_url_query(url: str) -> str:
+    import urllib.parse
+
+    try:
+        p = urllib.parse.urlsplit(str(url))
+    except Exception:
+        return str(url)[:120]
+    if not p.scheme or not p.netloc:
+        return str(url)[:120]
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, p.path, "", ""))
+
+
+def _scrub_text(text: str) -> str:
+    out = _URL_IN_TEXT_RE.sub(lambda m: _strip_url_query(m.group(0)), text)
+    out = _JWT_RE.sub("[jwt redacted]", out)
+    out = _LONG_B64_RE.sub(lambda m: f"[redacted len={len(m.group(0))} sha12={_sha12(m.group(0))}]", out)
+    return out
+
+
+def _scrub_obj(value: Any, depth: int = 0) -> Any:
+    """Recursive fail-closed scrubber for arbitrary evidence payloads."""
+    if depth > 8:
+        return "***"
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            lk = str(k).lower()
+            if lk == "body" and isinstance(v, (str, bytes)):
+                text = v.decode("utf-8", "replace") if isinstance(v, bytes) else v
+                out["body_length"] = len(text)
+                out["body_sha256_prefix"] = _sha12(text)
+                continue
+            if _SECRET_KEY_RE.search(str(k)) and not lk.endswith(("_sha256_prefix", "_length")):
+                if _re_report.search(r"(password|passwd|otp|user_?code)", lk):
+                    if isinstance(v, str) and v:
+                        out[str(k) + "_length"] = len(v)
+                    continue
+                if isinstance(v, str) and v:
+                    out[str(k) + "_sha256_prefix"] = _sha12(v)
+                    out[str(k) + "_length"] = len(v)
+                continue
+            if (lk.endswith(("url", "uri", "location")) or lk == "final_url") and isinstance(v, str):
+                out[k] = _strip_url_query(v)
+                continue
+            out[k] = _scrub_obj(v, depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_scrub_obj(v, depth + 1) for v in value[:50]]
+    if isinstance(value, str):
+        return _scrub_text(value)
+    return value
+
+
 def _redact_capture(kind: str, data: Any) -> Any:
     """Strip every secret at the gather boundary — HTML and JSON renderers
-    below only ever see this redacted form. Session keys/cookies/passwords/
-    OTPs must never reach a shareable report."""
+    below only ever see this redacted form. Fail-closed: known kinds get an
+    explicit allowlist, everything else goes through the recursive scrubber.
+    Low-entropy secrets (passwords, OTPs, user codes) keep only a length —
+    even a truncated SHA-256 prefix is an offline verifier for those."""
     if not isinstance(data, dict):
-        return data
+        return _scrub_obj(data)
     if kind == "credentials":
         return {"login": data.get("login", ""),
-                "password_length": len(str(data.get("password", ""))),
-                "password_sha256_prefix": _sha12(data.get("password", ""))}
+                "password_length": len(str(data.get("password", "")))}
     if kind == "aitm_cookies":
         cookies = data.get("cookies") if isinstance(data.get("cookies"), dict) else {}
         return {"path": data.get("path", ""),
                 "cookie_names": sorted(cookies),
-                "cookie_sha256_prefixes": {k: _sha12(v) for k, v in cookies.items()}}
+                "cookie_sha256_prefixes": {k: _sha12(v) for k, v in cookies.items()},
+                "jar_cleared": bool(data.get("jar_cleared"))}
     if kind == "otp":
-        out = dict(data)
-        if "code" in out:
-            out["code_sha256_prefix"] = _sha12(out.pop("code"))
+        out = {k: _scrub_obj(v) for k, v in data.items() if k != "code"}
+        if data.get("code"):
+            out["code_length"] = len(str(data["code"]))
         return out
     if kind in ("aitm_form", "aitm_json"):
-        out = {k: v for k, v in data.items() if k != "body"}
+        out = {k: _scrub_obj(v) for k, v in data.items() if k != "body"}
         body = str(data.get("body", ""))
         out["body_length"] = len(body)
         out["body_sha256_prefix"] = _sha12(body)
@@ -64,16 +129,24 @@ def _redact_capture(kind: str, data: Any) -> Any:
                 "tokens": {k: {"sha256_prefix": _sha12(v), "length": len(str(v))}
                            for k, v in tokens.items()}}
     if kind == "device_code_issued":
-        out = dict(data)
-        if out.get("user_code"):
-            out["user_code_sha256_prefix"] = _sha12(out.pop("user_code"))
+        out = {"expires_in": data.get("expires_in", ""), "flow_id": data.get("flow_id", "")}
+        if data.get("verification_uri"):
+            out["verification_uri"] = _strip_url_query(str(data["verification_uri"]))
+        if data.get("user_code"):
+            out["user_code_length"] = len(str(data["user_code"]))
         return out
-    if kind == "postcapture_step":
-        return {k: v for k, v in data.items() if "token" not in k.lower() or k == "token_id"}
+    if kind == "session_replay":
+        out = {k: data.get(k, "") for k in ("ok", "status", "cookie_names", "bytes")}
+        if data.get("final_url"):
+            out["final_url"] = _strip_url_query(str(data["final_url"]))
+        if data.get("reason"):
+            out["reason"] = _scrub_text(str(data["reason"]))
+        return out
     if kind == "mfa_fatigue":
         return {"outcome": data.get("outcome", ""),
                 "attempts": len(data.get("attempts") or [])}
-    return data
+    # postcapture_step and every unknown/future kind: recursive scrub.
+    return _scrub_obj(data)
 
 
 def gather(store: Store, engagement_name: str) -> dict[str, Any]:
@@ -103,8 +176,8 @@ def gather(store: Store, engagement_name: str) -> dict[str, Any]:
     tasks = []
     for s in sessions:
         for t in store.tasks(int(s["id"])):
-            tasks.append({"session": s["id"], "host": s["host_label"], "cmd": t["cmd"],
-                          "status": t["status"], "output": (t["output"] or "")[:400],
+            tasks.append({"session": s["id"], "host": s["host_label"], "cmd": _scrub_text(str(t["cmd"])),
+                          "status": t["status"], "output": _scrub_text((t["output"] or "")[:400]),
                           "completed": t["completed_at"]})
     captures = []
     for c in campaigns:
@@ -141,6 +214,13 @@ def gather(store: Store, engagement_name: str) -> dict[str, Any]:
             "SELECT * FROM events WHERE engagement_id=? ORDER BY id DESC LIMIT 300", (eid,))
     except Exception:
         events = []
+    for ev in events:
+        try:
+            ev_data = json.loads(ev.get("data") or "{}")
+        except Exception:
+            ev_data = {}
+        ev["data"] = json.dumps(_scrub_obj(ev_data), ensure_ascii=False)
+        ev["message"] = _scrub_text(str(ev.get("message") or ""))
     return {
         "engagement": eng, "people": scores, "campaigns": funnel, "sessions": sessions,
         "tasks": tasks, "captures": captures, "events": events, "tokens": tokens_out,
@@ -329,7 +409,7 @@ def render_html(data: dict[str, Any], out: str | Path) -> Path:
     for c in data["campaigns"]:
         sent = c["sent"] or 0
         block.append(f"""
-<h3>{html.escape(c['name'])} <span class="muted">· {html.escape(c['pretext'])} · {c['status']}</span></h3>
+<h3>{html.escape(c['name'])} <span class="muted">· {html.escape(c['pretext'])} · {html.escape(str(c['status']))}</span></h3>
 <div class="funnel">
   <div><b>{sent}</b><span>delivered</span></div>
   <div><b>{c['opened']}</b><span>opened</span></div>
@@ -339,14 +419,22 @@ def render_html(data: dict[str, Any], out: str | Path) -> Path:
 </div>
 <div class="bar"><i style="width:{100.0 * (c['clicked'] or 0) / sent if sent else 0:.1f}%"></i></div>
 <p class="muted">Click rate {_pct(c['clicked'], sent)} · capture rate {_pct(c['creds'], sent)}</p>""")
+    _sev = lambda f: html.escape(str(f['severity']), quote=True)  # noqa: E731
     finding_rows = "".join(
-        f"<tr><td><span class='badge {f['severity']}'>{f['severity']}</span></td>"
+        f"<tr><td><span class='badge {_sev(f)}'>{_sev(f)}</span></td>"
         f"<td><b>{html.escape(f['title'])}</b><br><span class='muted'>{html.escape(f['detail'])}</span></td>"
         f"<td>{html.escape(f['remediation'])}</td></tr>" for f in findings(data))
+
+    def _fnum(x: Any) -> float:
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return 0.0
+
     people_rows = "".join(
-        f"<tr><td>{float(p['score']):.0f}</td><td>{html.escape(p['name'] or '—')}</td>"
+        f"<tr><td>{_fnum(p['score']):.0f}</td><td>{html.escape(p['name'] or '—')}</td>"
         f"<td>{html.escape(p['email'])}</td><td>{html.escape(p['title'] or '—')}</td></tr>"
-        for p in sorted(data["people"], key=lambda x: -float(x["score"]))[:40])
+        for p in sorted(data["people"], key=lambda x: -_fnum(x["score"]))[:40])
     sessions_html = "<p class='muted'>No interactive session was established.</p>"
     if data["tasks"]:
         rows = "".join(
@@ -356,23 +444,29 @@ def render_html(data: dict[str, Any], out: str | Path) -> Path:
             for t in data["tasks"])
         sessions_html = f"<table><tr><th>Session</th><th>Host</th><th>Command</th><th>Status</th><th>Output</th></tr>{rows}</table>"
     capture_rows = "".join(
-        f"<tr><td>{c['ts'][:19]}</td><td>{html.escape(c['campaign'])}</td><td>{c['kind']}</td>"
+        f"<tr><td>{html.escape(str(c['ts'] or '')[:19])}</td><td>{html.escape(c['campaign'])}</td><td>{html.escape(str(c['kind']))}</td>"
         f"<td>{html.escape(c['ip'] or '')}</td><td><code>{html.escape(json.dumps(c['data'])[:220])}</code></td></tr>"
         for c in data["captures"][:200])
     event_rows = "".join(
-        f"<tr><td>{e['ts'][:19]}</td><td>{e['level']}</td><td>{html.escape(e['source'])}</td>"
+        f"<tr><td>{html.escape(str(e['ts'] or '')[:19])}</td><td>{html.escape(str(e['level']))}</td><td>{html.escape(e['source'])}</td>"
         f"<td>{html.escape(e['message'])}</td></tr>" for e in data["events"][:300])
-    scope = json.loads(eng["scope_json"] or "{}")
+    try:
+        scope = json.loads(eng["scope_json"] or "{}")
+        if not isinstance(scope, dict):
+            scope = {}
+    except Exception:
+        scope = {}
+    _jesc = lambda vals: ", ".join(html.escape(str(v)) for v in (vals or []))  # noqa: E731
     page = TEMPLATE.format(
         engagement=html.escape(eng["name"]), client=html.escape(eng["client"]),
         authorized_by=html.escape(eng["authorized_by"]), ref=html.escape(eng["authorization_ref"]),
-        generated=data["generated"], total_people=len(data["people"]),
+        generated=html.escape(str(data["generated"])), total_people=len(data["people"]),
         total_sent=sum(c["sent"] for c in data["campaigns"]),
         total_clicked=sum(c["clicked"] for c in data["campaigns"]),
         total_creds=sum(c["creds"] for c in data["campaigns"]),
         total_sessions=len(data["sessions"]),
-        window=" → ".join(scope.get("window", [])), domains=", ".join(scope.get("allowed_domains", [])),
-        channels=", ".join(scope.get("channels", [])),
+        window=" → ".join(html.escape(str(w)) for w in (scope.get("window") or [])),
+        domains=_jesc(scope.get("allowed_domains")), channels=_jesc(scope.get("channels")),
         campaign_blocks="".join(block) or "<p class='muted'>No campaigns recorded.</p>",
         findings_html=f"<table><tr><th>Severity</th><th>Finding</th><th>Remediation</th></tr>{finding_rows}</table>",
         people_rows=people_rows, sessions_html=sessions_html,
@@ -400,6 +494,12 @@ def render_graph(data: dict[str, Any], out_dir: str | Path) -> dict[str, str]:
     d.mkdir(parents=True, exist_ok=True)
     dot = d / "org.dot"
     mmd = d / "org.mmd"
-    dot.write_text(to_dot(people, edges, {p["email"]: float(p["score"]) for p in people}), encoding="utf-8")
-    mmd.write_text(to_mermaid(people, edges, {p["email"]: float(p["score"]) for p in people}), encoding="utf-8")
+    def _score(p: dict[str, Any]) -> float:
+        try:
+            return float(p["score"])
+        except (TypeError, ValueError, KeyError):
+            return 0.0
+
+    dot.write_text(to_dot(people, edges, {p["email"]: _score(p) for p in people}), encoding="utf-8")
+    mmd.write_text(to_mermaid(people, edges, {p["email"]: _score(p) for p in people}), encoding="utf-8")
     return {"dot": str(dot), "mermaid": str(mmd)}

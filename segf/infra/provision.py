@@ -13,7 +13,7 @@ import json
 import socket
 import ssl
 from typing import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -76,7 +76,7 @@ class InfraPlan:
         add(name, "NS", f"ns1.{name}.")
         # Mail: MX to the operator host, SPF pinned to it, DMARC reject.
         add(name, "MX", f"10 {self.mail_fqdn()}.")
-        spf_val = f"v=spf1 a mx -all" if self.host_ip else "v=spf1 mx -all"
+        spf_val = "v=spf1 a mx -all" if self.host_ip else "v=spf1 mx -all"
         add(name, "TXT", spf_val)
         add(f"{self.selector}._domainkey", "TXT", signer.public_record())
         add("_dmarc", "TXT", "v=DMARC1; p=reject; sp=reject; rua=mailto:dmarc@" + self.mail_fqdn() + "; pct=100")
@@ -87,7 +87,7 @@ class InfraPlan:
 
     def zone_text(self) -> str:
         apex = self.domain
-        lines = [f"$ORIGIN {apex}.", f"$TTL 300", "@\tIN\tSOA\tns1." + apex + ". hostmaster." + apex + ". ( 1 300 300 604800 300 )"]
+        lines = [f"$ORIGIN {apex}.", "$TTL 300", "@\tIN\tSOA\tns1." + apex + ". hostmaster." + apex + ". ( 1 300 300 604800 300 )"]
         for r in self.dns_zone():
             name = "@" if r["name"] == apex else r["name"]
             if r["type"] == "TXT":

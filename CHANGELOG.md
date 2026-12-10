@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to SEF are recorded here. Versioning follows
+[Semantic Versioning](https://semver.org/); the authoritative string lives in
+both `pyproject.toml` and `segf/__init__.py` (`__version__`), guarded by a
+smoke-suite sync check.
+
+## [1.2.1] — production hardening
+
+- Ruff lint clean (`F`, `E9` pinned in `pyproject.toml`); 28 unused-import /
+  dead-variable findings removed.
+- Fixed Gmail dispatch in post-capture playbooks (`body_html` kwarg leaked
+  into the Gmail client).
+- Playbook runner rejects non-Graph/Gmail token rows (e.g. Okta) with a clean
+  scope error instead of opaque API failures; token-refresh failures now
+  return a structured error summary (CLI exit 3) instead of a traceback.
+- Device-code polling contains provider/construction errors per flow.
+- Manual consent redemption now persists the grant (single-use codes must
+  never be exchanged and discarded) and can bind to a campaign.
+- `tokenops deliver` enforces the RoE channel for every delivery vector.
+- Landing `/oauth/callback` rejects consent states belonging to another
+  engagement.
+- Device flows default to provider scope presets when `--scope` is omitted.
+- Smoke suite: 133 checks (added production-hardening sections 19–20:
+  fail-closed redaction/age gates, window + ambiguity enforcement, egress
+  scheme handling, claim atomicity, C# render validation, cert regeneration).
+- Behavior change: `campaign targets` no longer mints live tokens (preview
+  tokens only); minting requires the authorized send path.
+
+## [1.2.0] — token-first operations
+
+- Device-code phishing for Microsoft/Google/Okta (`devicecode start/poll`),
+  per-target flows bound to landing tokens, landing `device` theme.
+- Illicit consent grants: PKCE links, `/oauth/callback` redemption, app
+  manifest generator, token refresh/revoke/inventory.
+- Post-capture playbook engine over Graph/Gmail (mailbox triage, reply-chain,
+  inbox-rule persistence, calendar/Teams/SharePoint lateral delivery).
+- AiTM phishlets (sub-filters + token extractors) and geo-matched egress
+  proxy CONNECT tunnelling.
+- ClickFix landing/lures, quishing QR lures, browser-in-the-browser landing.
+- Native C# implant generator/compiler (`beacon-cs`).
+- RDAP domain-age guard (`min_infra_age_days`) in sender and infra health.
+- Okta MFA push-fatigue runner; five new pretexts (device, consent, ClickFix,
+  quishing, AI-voice helpdesk).
+- Report: OAuth-token evidence (redacted) + Critical finding.
+
+## [1.1.0] — real-world deployment
+
+Native PowerShell 5.1 implant (protocol v2), multi-host AiTM with token-bound
+jars, DMARC-aligned sender domains, fragmented DNS tunnel, HTML-smuggling /
+WSF lures, Caddy + systemd deployment kit, scanner filtering, IdP skins.
+
+## [1.0.0]
+
+Initial authorized social-engineering engagement framework: scope/RoE gating,
+recon, pretexts, campaign delivery, landing pages, C2, reporting.

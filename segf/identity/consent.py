@@ -38,22 +38,30 @@ def redeem_consent_code(store: Store, row: dict[str, Any], code: str, *,
     from .device import provider_for_row
 
     provider = provider_for_row(row, endpoint_base)
-    token = exchange_auth_code(
-        provider, row.get("client_id") or "", code, row.get("redirect_uri") or "",
-        code_verifier=row.get("code_verifier") or "", client_secret=client_secret,
-        scopes=(row.get("scopes") or "").split() or None, proxies=proxies, session=session)
+    try:
+        token = exchange_auth_code(
+            provider, row.get("client_id") or "", code, row.get("redirect_uri") or "",
+            code_verifier=row.get("code_verifier") or "", client_secret=client_secret,
+            scopes=(row.get("scopes") or "").split() or None, proxies=proxies, session=session)
+    except Exception:
+        # Release the claim so the flow can be re-linked/redeemed with a fresh code.
+        store.update_token_record(int(row["id"]), status="pending",
+                                  state=row.get("state") or "")
+        raise
     claims = token.pop("claims", {}) if isinstance(token, dict) else {}
     meta = {}
     try:
         meta = json.loads(row.get("meta") or "{}")
     except Exception:
-        pass
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
     store.update_token_record(
         int(row["id"]), kind="consent", status="complete",
         access_token=token.get("access_token", ""), refresh_token=token.get("refresh_token", ""),
         id_token=token.get("id_token", ""), token_type=token.get("token_type", "Bearer"),
         expires_at=token.get("expires_at"), scopes=token.get("scopes") or row.get("scopes", ""),
-        code_verifier="", meta={**meta, "claims_email": claims.get("email") or claims.get("upn") or ""})
+        code_verifier="", state="", meta={**meta, "claims_email": claims.get("email") or claims.get("upn") or ""})
     if row.get("target_token"):
         store.mark_target(row["target_token"], "token_at")
     if row.get("campaign_id"):

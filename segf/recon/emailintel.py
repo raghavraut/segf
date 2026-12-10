@@ -227,7 +227,7 @@ def discover_pattern(domain: str, scope: Scope, seeds: list[tuple[str, str]],
     results never feed back into the statistical guess (that would be
     circular: candidates generated from a guess match it by construction).
     """
-    from .collect import PATTERNS, infer_pattern
+    from .collect import infer_pattern
 
     domain = canon_host(domain)
     known = [e.strip().lower() for e in (known or [])

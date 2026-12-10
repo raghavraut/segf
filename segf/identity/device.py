@@ -44,6 +44,10 @@ def start_device_flows(store: Store, scope: Scope, campaign_name: str, *,
     if not client_id:
         raise ScopeError("device-code flows require --client-id (a first-party preset or your registered app)")
     provider = make_provider(provider_name, tenant=tenant, domain=okta_domain, base_url=endpoint_base)
+    from .providers import DEFAULT_SCOPES
+
+    eff_scopes = list(scopes or []) or list(DEFAULT_SCOPES.get(f"{provider_name}-device") or []) \
+        or list(DEFAULT_SCOPES["microsoft-device"])
     eng = _engagement(store, scope)
     camp = store.campaign(campaign_name, int(eng["id"]))
     if not camp:
@@ -62,7 +66,7 @@ def start_device_flows(store: Store, scope: Scope, campaign_name: str, *,
             _time.sleep(wait)
         proxy_url, _sess = resolve_egress_proxy(egress_template, t)
         try:
-            issued = request_device_code(provider, client_id, scopes or [], proxies=proxy_url)
+            issued = request_device_code(provider, client_id, eff_scopes, proxies=proxy_url)
         except OAuthError as exc:
             log().warn("devicecode", f"flow start failed for {t['email']}: {exc}")
             flows.append({"email": t["email"], "token": t["token"], "status": "start_failed",
@@ -74,7 +78,7 @@ def start_device_flows(store: Store, scope: Scope, campaign_name: str, *,
         rid = store.add_token_record(
             int(eng["id"]), provider.name, "device_pending",
             campaign_id=int(camp["id"]), person_id=int(t["person_id"]), target_token=t["token"],
-            client_id=client_id, tenant=provider.tenant, scopes=" ".join(scopes or []),
+            client_id=client_id, tenant=provider.tenant, scopes=" ".join(eff_scopes),
             status="pending", user_code=issued["user_code"], device_code=issued["device_code"],
             verification_uri=issued["verification_uri_complete"], meta=meta)
         store.add_capture(int(camp["id"]), "device_code_issued",
@@ -90,12 +94,11 @@ def start_device_flows(store: Store, scope: Scope, campaign_name: str, *,
                 {"campaign": campaign_name, "flows": len(flows), "provider": provider.name},
                 engagement_id=int(eng["id"]))
     return {"campaign": campaign_name, "provider": provider.name, "client_id": client_id,
-            "scopes": scopes or [], "flows": flows}
+            "scopes": eff_scopes, "flows": flows}
 
 
 def _poll_one(store: Store, row: dict[str, Any], *, client_secret: str,
               timeout: float | None, endpoint_base: str) -> dict[str, Any]:
-    provider = provider_for_row(row, endpoint_base)
     meta = {}
     try:
         meta = json.loads(row.get("meta") or "{}")
@@ -110,6 +113,7 @@ def _poll_one(store: Store, row: dict[str, Any], *, client_secret: str,
         polls["n"] += 1
 
     try:
+        provider = provider_for_row(row, endpoint_base)
         token = await_device_token(provider, row.get("client_id") or "", row.get("device_code") or "",
                                    interval=interval, expires_in=expires,
                                    client_secret=client_secret, proxies=proxy_url,
@@ -117,14 +121,19 @@ def _poll_one(store: Store, row: dict[str, Any], *, client_secret: str,
     except OAuthError as exc:
         status = "denied" if exc.error == "authorization_declined" else \
             ("expired" if exc.error == "expired_token" else "error")
-        store.update_token_record(int(row["id"]), status=status)
+        store.update_token_record(int(row["id"]), status=status, device_code="")
         return {"flow_id": row["id"], "status": status, "detail": str(exc), "polls": polls["n"]}
+    except Exception as exc:
+        store.update_token_record(int(row["id"]), status="error", device_code="")
+        return {"flow_id": int(row["id"]), "status": "error",
+                "detail": f"{type(exc).__name__}: {exc}"[:300], "polls": polls["n"]}
     claims = token.pop("claims", {}) if isinstance(token, dict) else {}
     store.update_token_record(
         int(row["id"]), kind="device", status="complete",
         access_token=token.get("access_token", ""), refresh_token=token.get("refresh_token", ""),
         id_token=token.get("id_token", ""), token_type=token.get("token_type", "Bearer"),
         expires_at=token.get("expires_at"), scopes=token.get("scopes") or row.get("scopes", ""),
+        device_code="",
         meta={**meta, "claims_email": claims.get("email") or claims.get("upn") or claims.get("unique_name", "")})
     if row.get("target_token"):
         store.mark_target(row["target_token"], "token_at")

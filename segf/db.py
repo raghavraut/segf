@@ -219,6 +219,7 @@ class Store:
     # ------------------------------------------------------------------ people
     def upsert_person(self, engagement_id: int, email: str, **f: Any) -> int:
         email = email.strip().lower()
+        f.pop("email", None)  # guard the IntegrityError fallback recursion below
         meta = f.pop("meta", None)
         row = self._one("SELECT id FROM people WHERE engagement_id=? AND email=?", (engagement_id, email))
         if row:

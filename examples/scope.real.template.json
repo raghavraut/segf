@@ -1,0 +1,47 @@
+{
+  "engagement": "CLIENT-RT-YYYY-NNN",
+  "client": "REPLACE_WITH_CLIENT_NAME",
+  "authorized_by": "REPLACE_WITH_SIGNING_AUTHORITY",
+  "authorization_ref": "REPLACE_WITH_SOW_REFERENCE",
+  "window": {
+    "start": "YYYY-MM-DDT08:00:00+00:00",
+    "end": "YYYY-MM-DDT18:00:00+00:00"
+  },
+  "send_hours": {
+    "start": "08:00",
+    "end": "18:00",
+    "tz_offset": -5
+  },
+  "allowed_domains": [
+    "client.example"
+  ],
+  "allowed_hosts": [
+    "*.client.example",
+    "login.microsoftonline.com",
+    "account.activedirectory.windowsazure.com",
+    "login.live.com",
+    "login.microsoft.com",
+    "*.okta.com",
+    "accounts.google.com"
+  ],
+  "allowed_cidrs": [],
+  "denied_hosts": [
+    "REPLACE_WITH_EXCLUDED_HOST.example"
+  ],
+  "channels": [
+    "email",
+    "sms",
+    "voice"
+  ],
+  "max_recipients": 250,
+  "max_rate_per_minute": 20,
+  "forbidden_actions": [
+    "destructive_payload",
+    "data_exfiltration_of_pii",
+    "dos",
+    "persistence_on_production_systems"
+  ],
+  "contacts": [
+    "soc@client.example"
+  ]
+}

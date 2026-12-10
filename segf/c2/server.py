@@ -11,13 +11,13 @@ from typing import Any
 from ..db import Store
 from ..net.web import HttpServer, Request, Response, Router
 from ..util import log, unb64
-from .protocol import open_register, open_sealed, psk_from, seal
+from .protocol import open_register, open_sealed_versioned, psk_from, seal, seal_v2
 
 
 class C2:
     def __init__(self, store: Store, psk: bytes, *, engagement: str = "",
                  interval: float = 60.0, host: str = "0.0.0.0", port: int = 8443,
-                 certfile: str = "", keyfile: str = "") -> None:
+                 certfile: str = "", keyfile: str = "", trust_proxy: bool = False) -> None:
         self.store = store
         self.psk = psk
         self.interval = interval
@@ -36,7 +36,8 @@ class C2:
         self.router = Router()
         self._wire()
         self.server = HttpServer(self.router, host, port,
-                                 certfile=certfile or None, keyfile=keyfile or None)
+                                 certfile=certfile or None, keyfile=keyfile or None,
+                                 trust_proxy=trust_proxy)
 
     # ------------------------------------------------------------------ routes
     def _wire(self) -> None:
@@ -101,7 +102,7 @@ class C2:
             return 404, {"error": "unknown session"}
         try:
             key = unb64(session["key_b64"])
-            outputs = open_sealed(key, sid, seq, sealed_outputs)
+            outputs, frame_ver = open_sealed_versioned(key, sid, seq, sealed_outputs)
         except Exception as exc:
             return 400, {"error": "bad envelope", "detail": str(exc)[:80]}
         last_seq = session.get("last_seq")
@@ -138,7 +139,8 @@ class C2:
                 "interval": self.interval,
                 "ts": time.time(),
             }
-            sealed = seal(key, sid, seq, payload)
+            # Reply in the implant's own protocol version (PS implant = v2).
+            sealed = seal_v2(key, sid, seq, payload) if frame_ver == 2 else seal(key, sid, seq, payload)
             self._resp_cache[sid] = (seq, sealed)
             return 200, {"d": sealed}
 

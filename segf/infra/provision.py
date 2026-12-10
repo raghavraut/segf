@@ -105,13 +105,15 @@ class InfraPlan:
 
     # ------------------------------------------------------------------ proxy
     def caddyfile(self, *, landing_domain: str = "", aitm_domain: str = "",
-                  c2_domain: str = "", email: str = "") -> str:
-        """Caddyfile: automatic TLS for the lookalike subdomains.
+                  c2_domain: str = "", email: str = "", aitm_via_caddy: bool = False) -> str:
+        """Caddyfile: automatic Let's Encrypt TLS for the lookalike subdomains.
 
-        AiTM mode: the proxy itself terminates TLS and forwards to the
-        upstream IdP; Caddy in front would double-terminate, so aitm_domain
-        is documented as a direct listener instead of a reverse proxy target
-        when the operator prefers the built-in proxy.
+        Recommended real-world topology: Caddy terminates public TLS (LE certs
+        the browser trusts) and reverse-proxies to the backends on localhost.
+        AiTM then runs with `--behind-proxy --host 127.0.0.1` and its public
+        base stays the https vhost — Caddy's X-Forwarded-For keeps per-victim
+        jars/clients accurate. Set aitm_via_caddy=False only when the proxy
+        terminates TLS itself with a certbot-issued cert.
         """
         lines: list[str] = []
         if email:
@@ -123,8 +125,12 @@ class InfraPlan:
         if c2_domain:
             lines += [f"{c2_domain} {{", "\treverse_proxy 127.0.0.1:" + str(self.c2_port),
                       "\theader {", "\t\t-Server", "\t}", "}", ""]
-        if aitm_domain:
-            lines += ["# AiTM: run `segf aitm serve` directly on this vhost (it terminates TLS)",
+        if aitm_domain and aitm_via_caddy:
+            lines += [f"{aitm_domain} {{",
+                      "\treverse_proxy 127.0.0.1:" + str(self.aitm_port),
+                      "\theader {", "\t\t-Server", "\t}", "}", ""]
+        elif aitm_domain:
+            lines += ["# AiTM direct TLS: run `segf aitm serve --cert ... --key ...` on this vhost",
                       f"# {aitm_domain} -> upstream IdP, listen :{self.aitm_port}", ""]
         return "\n".join(lines) if lines else "# no vhosts configured\n"
 
@@ -260,3 +266,113 @@ def health_report(domain: str, *, landing_domain: str = "", c2_domain: str = "",
                                 "open": tcp_open("127.0.0.1", port)}
         report["tls"][label] = tls_info(host, 443, host)
     return report
+
+
+# --------------------------------------------------------------------------- deployment
+def systemd_units(plan: InfraPlan, *, db_path: str = "/var/lib/segf/segf.db",
+                  scope_path: str = "/etc/segf/scope.json", user: str = "segf",
+                  landing_domain: str = "", aitm_domain: str = "", c2_domain: str = "",
+                  campaign: str = "", upstream: str = "", public_base: str = "",
+                  psk_env: str = "SEGF_C2_PSK") -> dict[str, str]:
+    """systemd units for a VPS deployment (Caddy terminates public TLS)."""
+    units: dict[str, str] = {}
+
+    def unit(name: str, desc: str, exec_cmd: str, extra_env: str = "") -> str:
+        # name is accepted for call-site symmetry; the dict key carries it.
+        _ = name
+        head = (
+            "[Unit]\n"
+            f"Description=SEF {desc}\n"
+            "After=network.target\n\n"
+            "[Service]\n"
+            "Type=simple\n"
+            f"User={user}\n"
+        )
+        if extra_env:
+            head += f"Environment={extra_env}\n"
+        head += (
+            f"ExecStart={exec_cmd}\n"
+            "Restart=on-failure\n"
+            "RestartSec=3\n"
+            "NoNewPrivileges=true\n"
+            "PrivateTmp=true\n\n"
+            "[Install]\n"
+            "WantedBy=multi-user.target\n"
+        )
+        return head
+
+    if landing_domain or campaign:
+        units["segf-landing.service"] = unit(
+            "landing", "landing pages",
+            f"/usr/bin/segf --db {db_path} --scope {scope_path} landing-serve "
+            f"--campaign {campaign} --engagement $SEGF_ENGAGEMENT --host 127.0.0.1 "
+            f"--port {plan.landing_port} --base-url https://{landing_domain or plan.domain} "
+            "--trust-proxy")
+    if aitm_domain or upstream:
+        units["segf-aitm.service"] = unit(
+            "aitm", "AiTM proxy",
+            f"/usr/bin/segf --db {db_path} --scope {scope_path} aitm serve "
+            f"--upstream {upstream} --public-base {public_base or ('https://' + aitm_domain)} "
+            f"--host 127.0.0.1 --port {plan.aitm_port} --behind-proxy --trust-proxy "
+            "--authorization $SEGF_AUTHORIZATION",
+            extra_env="SEGF_AUTHORIZATION=")
+    if c2_domain:
+        units["segf-c2.service"] = unit(
+            "c2", "C2 server",
+            f"/usr/bin/segf --db {db_path} c2 serve --host 127.0.0.1 --port {plan.c2_port} "
+            "--psk $SEGF_C2_PSK --trust-proxy",
+            extra_env=f"{psk_env}=")
+    return units
+
+
+def write_deploy(plan: InfraPlan, out_dir: str | Path, *, landing_domain: str = "",
+                 aitm_domain: str = "", c2_domain: str = "", email: str = "",
+                 campaign: str = "", upstream: str = "") -> dict[str, str]:
+    """Write Caddyfile + systemd units + install/teardown scripts for a VPS."""
+    plan.check_scope([d for d in (landing_domain, aitm_domain, c2_domain) if d])
+    d = Path(out_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    files: dict[str, str] = {}
+    caddy = d / "Caddyfile"
+    caddy.write_text(plan.caddyfile(landing_domain=landing_domain, aitm_domain=aitm_domain,
+                                    c2_domain=c2_domain, email=email, aitm_via_caddy=True),
+                     encoding="utf-8")
+    files["caddyfile"] = str(caddy)
+    units = systemd_units(plan, landing_domain=landing_domain, aitm_domain=aitm_domain,
+                          c2_domain=c2_domain, campaign=campaign, upstream=upstream)
+    for name, text in units.items():
+        p = d / name
+        p.write_text(text, encoding="utf-8")
+        files[name] = str(p)
+    install = d / "install.sh"
+    install.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "# Run as root on the VPS. Review every line before executing.\n"
+        "apt-get update && apt-get install -y python3 python3-venv sqlite3\n"
+        "useradd --system --create-home --home-dir /var/lib/segf segf || true\n"
+        "python3 -m venv /opt/segf/venv\n"
+        "/opt/segf/venv/bin/pip install /opt/segf-src\n"
+        "ln -sf /opt/segf/venv/bin/segf /usr/local/bin/segf\n"
+        "mkdir -p /etc/segf /var/lib/segf\n"
+        "cp Caddyfile /etc/caddy/Caddyfile\n"
+        "cp segf-*.service /etc/systemd/system/ 2>/dev/null || true\n"
+        "systemctl daemon-reload\n"
+        "systemctl reload caddy || systemctl restart caddy\n"
+        "systemctl enable --now " + " ".join(sorted(units)) + "\n"
+        "echo 'Done. Publish DNS first (zone.txt), set SEGF_AUTHORIZATION/SEGF_C2_PSK in the unit files, then start services.'\n",
+        encoding="utf-8")
+    files["install"] = str(install)
+    teardown = d / "teardown.sh"
+    teardown.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "systemctl disable --now " + " ".join(sorted(units)) + " || true\n"
+        "rm -f /etc/systemd/system/segf-*.service\n"
+        "systemctl daemon-reload\n"
+        "# Then, by hand: delete the DNS zone, revoke LE certs (`certbot revoke` / "
+        "Caddy storage), shred /var/lib/segf/segf.db, DKIM keys and the scope file.\n",
+        encoding="utf-8")
+    files["teardown"] = str(teardown)
+    log().info("infra", f"deployment artefacts written to {d}", domain=plan.domain)
+    return files

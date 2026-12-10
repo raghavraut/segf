@@ -32,6 +32,9 @@
 </style>
 </head>
 <body>
+{% if idp == 'okta' %}<style>.card{border-top:6px solid {{ accent }};border-radius:4px}.foot{border-top:1px solid #e0e0e0;padding-top:10px}</style>{% endif %}
+{% if idp == 'google' %}<style>.card{border:1px solid #dadce0;border-radius:8px;box-shadow:none}.foot{display:none}</style>{% endif %}
+{% if idp == 'microsoft' %}<style>.card{box-shadow:0 2px 6px rgba(0,0,0,.18);padding:44px 44px 28px}.brand{font-weight:600;color:#1b1b1b}</style>{% endif %}
 <div class="card">
   <div class="brand">{{ brand }}</div>
   <div class="product">{{ product | default('Sign in') }}</div>

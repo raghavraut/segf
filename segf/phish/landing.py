@@ -48,12 +48,44 @@ class LandingConfig:
     certfile: str = ""
     keyfile: str = ""
     document: dict[str, Any] = field(default_factory=dict)
+    trust_proxy: bool = False          # honour X-Forwarded-For (Caddy front)
+    block_scanners: bool = False       # serve benign 404 to gateway URL scanners
+    idp: str = "generic"               # generic | microsoft | okta | google (skin only)
+
+
+IDP_PRESETS: dict[str, dict[str, str]] = {
+    "microsoft": {"brand": "Microsoft", "product": "Sign in", "accent": "#0067b8"},
+    "okta": {"brand": "Okta", "product": "Sign In", "accent": "#007dc1"},
+    "google": {"brand": "Google", "product": "Sign in", "accent": "#1a73e8"},
+}
+
+# User-agents belonging to mail-gateway pre-click scanners and link checkers.
+# They fetch every URL before the human does; answering them with the capture
+# page both burns the token's "clicked" signal and teaches the gateway the
+# payload. They get a boring 404 instead.
+SCANNER_UA = (
+    "proofpoint", "mimecast", "barracuda", "sophos", "urlscan", "virustotal",
+    "googlebot", "bingbot", "duckduckbot", "yandexbot", "baiduspider",
+    "headlesschrome", "phantomjs", "python-requests", "curl/", "wget/",
+    "go-http-client", "okhttp", "masscan", "nuclei", "linkcheck", "botnet",
+)
+
+
+def is_scanner_ua(ua: str) -> bool:
+    low = (ua or "").lower()
+    return any(s in low for s in SCANNER_UA)
 
 
 class Landing:
     def __init__(self, store: Store, cfg: LandingConfig) -> None:
         self.store = store
         self.cfg = cfg
+        preset = IDP_PRESETS.get(cfg.idp or "generic")
+        if preset:
+            if cfg.brand == "Contoso":
+                cfg.brand = preset["brand"]
+            if cfg.accent == "#0f6cbd":
+                cfg.accent = preset["accent"]
         if cfg.engagement:
             eng = store.engagement(cfg.engagement)
             if not eng:
@@ -72,7 +104,15 @@ class Landing:
         self.server = HttpServer(
             self.router, cfg.host, cfg.port, certfile=cfg.certfile or None,
             keyfile=cfg.keyfile or None, audit=self._audit,
+            trust_proxy=cfg.trust_proxy,
         )
+
+    def _scanner_blocked(self, req: Request) -> Response | None:
+        if self.cfg.block_scanners and is_scanner_ua(req.ua):
+            log().info("landing", "scanner UA turned away", ip=req.remote_ip,
+                       ua=req.ua[:80], path=req.path)
+            return Response.text("not found", 404)
+        return None
 
     # ------------------------------------------------------------------ helpers
     def _token(self, req: Request, params: dict[str, str]) -> str:
@@ -125,14 +165,26 @@ class Landing:
         def health(req: Request, p: dict) -> Response:
             return Response.json({"ok": True, "campaign": self.cfg.campaign})
 
+        @r.route("GET", "/")
+        def root(req: Request, p: dict) -> Response:
+            blocked = self._scanner_blocked(req)
+            if blocked:
+                return blocked
+            return Response.redirect("/login")
+
         @r.route("GET", r"/px/(?P<token>[a-z0-9]+)\.gif")
         def pixel(req: Request, p: dict) -> Response:
+            if self.cfg.block_scanners and is_scanner_ua(req.ua):
+                return Response(200, PIXEL, {"Content-Type": "image/gif", "Cache-Control": "no-store"})
             self.store.mark_target(p["token"], "opened_at")
             self._record(p["token"], "open", req)
             return Response(200, PIXEL, {"Content-Type": "image/gif", "Cache-Control": "no-store"})
 
         @r.route("GET", r"/t/(?P<token>[a-z0-9]+)")
         def click(req: Request, p: dict) -> Response:
+            blocked = self._scanner_blocked(req)
+            if blocked:
+                return blocked
             tok = p["token"]
             target = self._target(tok)
             if not target:
@@ -158,12 +210,15 @@ class Landing:
 
         @r.route("GET", r"/login")
         def login_page(req: Request, p: dict) -> Response:
+            blocked = self._scanner_blocked(req)
+            if blocked:
+                return blocked
             # Clicked state is marked only by the tracking-link route.
             tok = self._token(req, p)
             target = self._target(tok)
             return self._render(
                 "login.html", brand=self.cfg.brand, product=self.cfg.product,
-                heading="Sign in", token=tok,
+                heading="Sign in", token=tok, idp=self.cfg.idp,
                 user_email=target["email"] if target else "",
                 action=f"/login?t={tok}", accent=self.cfg.accent,
                 error=req.query.get("e", [""])[0],

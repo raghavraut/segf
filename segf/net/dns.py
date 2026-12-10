@@ -175,7 +175,7 @@ def parse_response(msg: bytes) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- transport
 def query(qname: str, qtype: str, server: str | None = None, timeout: float = 2.0,
-          retries: int = 2, tcp: bool = False) -> dict[str, Any]:
+          retries: int = 2, tcp: bool = False, port: int = 53) -> dict[str, Any]:
     import secrets as _secrets
 
     servers = [server] if server else DEFAULT_SERVERS[:]
@@ -186,9 +186,9 @@ def query(qname: str, qtype: str, server: str | None = None, timeout: float = 2.
             qid = _secrets.randbits(16)
             packet = build_query(qid, qname, qtype)
             if tcp:
-                raw = _tcp_exchange(srv, packet, timeout)
+                raw = _tcp_exchange(srv, packet, timeout, port)
             else:
-                raw = _udp_exchange(srv, packet, timeout)
+                raw = _udp_exchange(srv, packet, timeout, port)
             res = parse_response(raw)
             if res["id"] != qid:
                 raise ValueError("transaction id mismatch")
@@ -197,7 +197,7 @@ def query(qname: str, qtype: str, server: str | None = None, timeout: float = 2.
             if res["rcode"] in (2, 5):  # SERVFAIL / REFUSED: try the next server
                 raise RuntimeError(f"server returned rcode {res['rcode']}")
             if res["tc"] and not tcp:
-                return query(qname, qtype, srv, timeout, 0, tcp=True)
+                return query(qname, qtype, srv, timeout, 0, tcp=True, port=port)
             return res
         except Exception as exc:
             last = exc
@@ -206,21 +206,21 @@ def query(qname: str, qtype: str, server: str | None = None, timeout: float = 2.
     raise RuntimeError(f"DNS query {qname}/{qtype} failed: {last}")
 
 
-def _udp_exchange(server: str, packet: bytes, timeout: float) -> bytes:
+def _udp_exchange(server: str, packet: bytes, timeout: float, port: int = 53) -> bytes:
     fam = socket.AF_INET6 if ":" in server else socket.AF_INET
     with socket.socket(fam, socket.SOCK_DGRAM) as s:
         s.settimeout(timeout)
-        s.connect((server, 53))  # connected UDP: kernel filters spoofed sources
+        s.connect((server, port))  # connected UDP: kernel filters spoofed sources
         s.send(packet)
         return s.recv(65535)
 
 
-def _tcp_exchange(server: str, packet: bytes, timeout: float) -> bytes:
+def _tcp_exchange(server: str, packet: bytes, timeout: float, port: int = 53) -> bytes:
     fam = socket.AF_INET6 if ":" in server else socket.AF_INET
     deadline = time.monotonic() + timeout
     with socket.socket(fam, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
-        s.connect((server, 53))
+        s.connect((server, port))
         s.sendall(struct.pack(">H", len(packet)) + packet)
         hdr = _recv_exact(s, 2, deadline)
         (ln,) = struct.unpack(">H", hdr)
@@ -443,14 +443,22 @@ def unb32(s: str) -> bytes:
 class DnsTunnelClient:
     """Encodes payloads into TXT queries and decodes TXT answers.
 
-    qname layout:  <seq>.<session>.<chunk0>.<chunk1>...<zone>
-    The authoritative server reassembles by (session, seq); answers carry the
-    response payload as base32 chunks joined together in a single TXT record.
+    Legacy qname layout:  <seq>.<session>.<chunk0>...<zone>  (single query,
+    ~110 compressed bytes — retained for labelling tests/compat).
+
+    v2 (current): fragments the compressed payload across multiple queries,
+        v2.<seq>.<idx>.<total>.<session>.<chunk labels...>.<zone>
+    Each fragment is ~100 raw bytes so the full qname stays under 253 chars
+    for any reasonable zone. The authoritative server ACKs each fragment and
+    runs the handler once the set is complete; the final query's TXT answer
+    carries the handler reply. Retransmitted fragments are idempotent
+    (the server caches both fragments and completed replies).
     """
     zone: str
     server: str | None = None
     session: str = ""
     timeout: float = 2.5
+    port: int = 53
 
     def __post_init__(self) -> None:
         if not self.session:
@@ -458,6 +466,7 @@ class DnsTunnelClient:
 
     # 39 raw bytes -> 63 base32 chars, the maximum DNS label length.
     CHUNK_BYTES = 39
+    FRAG_BYTES = 100
 
     def _qname(self, seq: int, payload: bytes) -> str:
         payload = payload or b"\x00"
@@ -471,10 +480,17 @@ class DnsTunnelClient:
             )
         return qname
 
-    def send(self, obj: dict[str, Any], seq: int = 0) -> dict[str, Any] | None:
-        payload = zlib.compress(json.dumps(obj, separators=(",", ":")).encode())
-        res = query(self._qname(seq, payload), "TXT", self.server, self.timeout)
-        answers = [r.data for r in res.get("answers", []) if r.rtype == "TXT"]
+    def _frag_qname(self, seq: int, idx: int, total: int, frag: bytes) -> str:
+        encoded = b32(frag)
+        labels = [encoded[i:i + 63] for i in range(0, len(encoded), 63)] or [b32(b"")]
+        qname = ".".join(["v2", str(seq), str(idx), str(total), self.session,
+                          *labels, self.zone.rstrip(".")])
+        if len(qname) > 253:
+            raise ValueError(f"dns tunnel fragment qname too long ({len(qname)} > 253)")
+        return qname
+
+    @staticmethod
+    def _decode_reply(answers: list[str]) -> dict[str, Any] | None:
         if not answers:
             return None
         try:
@@ -482,6 +498,32 @@ class DnsTunnelClient:
             return json.loads(zlib.decompress(raw))
         except Exception:
             return None
+
+    def send(self, obj: dict[str, Any], seq: int = 0) -> dict[str, Any] | None:
+        payload = zlib.compress(json.dumps(obj, separators=(",", ":")).encode())
+        frags = [payload[i:i + self.FRAG_BYTES]
+                 for i in range(0, len(payload), self.FRAG_BYTES)] or [b"\x00"]
+        total = len(frags)
+        reply: dict[str, Any] | None = None
+        for idx, frag in enumerate(frags):
+            qname = self._frag_qname(seq, idx, total, frag)
+            res = query(qname, "TXT", self.server, timeout=self.timeout, port=self.port)
+            answers = [r.data for r in res.get("answers", []) if r.rtype == "TXT"]
+            reply = self._decode_reply([str(a) for a in answers])
+            if idx < total - 1:
+                if reply and "d" in reply:
+                    return reply  # cached final reply replayed on retransmission
+                if not reply or not reply.get("_ack"):
+                    raise RuntimeError(
+                        f"dns tunnel fragment {idx}/{total} not acknowledged (reply={reply!r})")
+            elif reply is not None and reply.get("_ack"):
+                # Server had the full set from an earlier attempt but this
+                # fragment completed a duplicate: ask again with the final
+                # fragment; the server replays its cached reply.
+                res2 = query(qname, "TXT", self.server, timeout=self.timeout, port=self.port)
+                answers2 = [str(r.data) for r in res2.get("answers", []) if r.rtype == "TXT"]
+                reply = self._decode_reply(answers2) or reply
+        return reply
 
 
 class DnsTunnelServer:
@@ -499,18 +541,32 @@ class DnsTunnelServer:
         self.zone = zone.rstrip(".")
         self._zone_len = len(self.zone.split(".")) if self.zone else 0
         self.sock: socket.socket | None = None
+        self._stop = False
         self.seen: dict[tuple[str, int], dict[str, Any]] = {}
+        # (session, seq) -> {"total": int, "parts": {idx: bytes}}
+        self._frags: dict[tuple[str, int], dict[str, Any]] = {}
 
     def serve_forever(self) -> None:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind((self.bind, self.port))
-        while True:
-            data, peer = self.sock.recvfrom(4096)
+        self.port = self.sock.getsockname()[1]
+        while not self._stop:
+            try:
+                data, peer = self.sock.recvfrom(4096)
+            except OSError:
+                break
             try:
                 self._handle(data, peer)
             except Exception:
                 continue
+
+    def stop(self) -> None:
+        self._stop = True
+        if self.sock is not None:
+            with __import__("contextlib").suppress(OSError):
+                self.sock.close()
+            self.sock = None
 
     def _handle(self, data: bytes, peer) -> None:
         if len(data) < 12:
@@ -523,6 +579,11 @@ class DnsTunnelServer:
         if qtype != 16:
             return
         labels = qname.split(".")
+        if labels and labels[0] == "v2":
+            if len(labels) < 7:
+                return
+            self._handle_frag(qid, qname, qtype, peer, labels)
+            return
         if len(labels) < 4:
             return
         try:
@@ -545,6 +606,42 @@ class DnsTunnelServer:
             return
         reply = self.handler(obj, peer) if self.handler else {"ok": True}
         self.seen[(session, seq)] = reply
+        self._respond(qid, qname, qtype, peer, reply)
+
+    def _handle_frag(self, qid: int, qname: str, qtype: int, peer, labels: list[str]) -> None:
+        try:
+            seq, idx, total = int(labels[1]), int(labels[2]), int(labels[3])
+        except ValueError:
+            return
+        session = labels[4]
+        if total < 1 or total > 512 or idx < 0 or idx >= total:
+            return
+        cached = self.seen.get((session, seq))
+        if cached is not None:
+            self._respond(qid, qname, qtype, peer, cached)
+            return
+        zone_labels = self._zone_len or 2
+        chunk_labels = labels[5:len(labels) - zone_labels]
+        try:
+            frag = unb32("".join(chunk_labels))
+        except Exception:
+            return
+        key = (session, seq)
+        state = self._frags.setdefault(key, {"total": total, "parts": {}})
+        if state["total"] != total:
+            self._frags[key] = state = {"total": total, "parts": {}}
+        state["parts"][idx] = frag
+        if len(state["parts"]) < total:
+            self._respond(qid, qname, qtype, peer, {"_ack": True, "got": idx})
+            return
+        payload = b"".join(state["parts"][i] for i in range(total))
+        del self._frags[key]
+        try:
+            obj = json.loads(zlib.decompress(payload))
+        except Exception:
+            return
+        reply = self.handler(obj, peer) if self.handler else {"ok": True}
+        self.seen[key] = reply
         self._respond(qid, qname, qtype, peer, reply)
 
     def zone_label_count(self) -> int:

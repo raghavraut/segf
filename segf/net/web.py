@@ -152,6 +152,24 @@ def _read_chunked(rfile) -> bytes:
     return body
 
 
+def client_ip_from(headers: dict[str, str], remote_ip: str, *, trust_proxy: bool) -> str:
+    """Real client IP: honour X-Forwarded-For only behind a trusted proxy.
+
+    Working deployments put Caddy/nginx in front (LE TLS termination), which
+    makes every capture look like 127.0.0.1 without this. With trust_proxy off
+    (direct exposure) forwarded headers are ignored — they are spoofable.
+    """
+    if not trust_proxy:
+        return remote_ip
+    xff = headers.get("x-forwarded-for", "")
+    if xff:
+        first = xff.split(",", 1)[0].strip()
+        if first:
+            return first
+    xri = headers.get("x-real-ip", "").strip()
+    return xri or remote_ip
+
+
 def make_handler(router: Router):
     class _H(BaseHTTPRequestHandler):
         server_version = "nginx"
@@ -210,7 +228,9 @@ def make_handler(router: Router):
                 query=urllib.parse.parse_qs(split.query, keep_blank_values=True),
                 headers=headers,
                 body=body,
-                remote_ip=self.client_address[0],
+                remote_ip=client_ip_from(
+                    headers, self.client_address[0],
+                    trust_proxy=bool(getattr(self.server, "trust_proxy", False))),
                 scheme="https" if isinstance(self.connection, ssl.SSLSocket) else "http",
             )
             try:
@@ -258,15 +278,24 @@ class HttpServer:
     def __init__(self, router: Router, host: str = "0.0.0.0", port: int = 8080,
                  certfile: str | None = None, keyfile: str | None = None,
                  audit: Callable[[Request, Response], None] | None = None,
-                 audit_log: Callable[[str], None] | None = None) -> None:
+                 audit_log: Callable[[str], None] | None = None,
+                 trust_proxy: bool = False) -> None:
         if bool(certfile) != bool(keyfile):
             raise ValueError("certfile and keyfile must be supplied together (TLS fails closed)")
         ctx = None
         if certfile and keyfile:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            # We speak HTTP/1.1 only; never let ALPN negotiate h2 we can't serve.
+            with __import__("contextlib").suppress(Exception):
+                ctx.set_alpn_protocols(["http/1.1"])
             ctx.load_cert_chain(certfile, keyfile)  # fail before binding anything
         self.httpd = ThreadingHTTPServer((host, port), make_handler(router))
         self.httpd.daemon_threads = True
+        # Keep-alive clients (WebClient, browsers) reset connections routinely;
+        # don't dump a traceback per beacon round into the operator log.
+        self.httpd.handle_error = lambda _req, _addr: None  # type: ignore[method-assign]
+        self.httpd.trust_proxy = trust_proxy  # type: ignore[attr-defined]
         self.httpd.audit = audit            # type: ignore[attr-defined]
         self.httpd.audit_log = audit_log    # type: ignore[attr-defined]
         self._started = False

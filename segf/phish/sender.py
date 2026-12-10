@@ -60,7 +60,8 @@ def _resolve_campaign(store: Store, scope: Scope, campaign_name: str) -> tuple[d
 
 
 def build_drafts(store: Store, scope: Scope, campaign_name: str, *, base_url: str,
-                 limit: int = 0, min_score: float = 0.0, mint: bool = True) -> list[dict[str, Any]]:
+                 limit: int = 0, min_score: float = 0.0, mint: bool = True,
+                 sender_domain: str | None = None) -> list[dict[str, Any]]:
     camp, eng = _resolve_campaign(store, scope, campaign_name)
     lib = Library()
     pretext = lib.get(camp["pretext_id"])
@@ -80,7 +81,10 @@ def build_drafts(store: Store, scope: Scope, campaign_name: str, *, base_url: st
         scope.check_email(p["email"])
 
     existing = {t["person_id"]: t for t in store.targets(int(camp["id"]))}
-    sender_domain = base_url.split("//")[-1].split("/")[0].split(":")[0]
+    # The persona's From domain is the OPERATOR (sender) domain — never the
+    # landing host and never the target's domain. Falls back to the link host
+    # only for previews when no sender domain was configured.
+    sender_domain = (sender_domain or base_url.split("//")[-1].split("/")[0].split(":")[0]).strip().lower()
     out = []
     for p in people:
         if mint:
@@ -98,8 +102,10 @@ def build_drafts(store: Store, scope: Scope, campaign_name: str, *, base_url: st
 
 
 def preview_campaign(store: Store, scope: Scope, campaign_name: str, *, base_url: str,
-                     out_dir: str | Path, limit: int = 5) -> list[Path]:
-    drafts = build_drafts(store, scope, campaign_name, base_url=base_url, limit=limit, mint=False)
+                     out_dir: str | Path, limit: int = 5,
+                     sender_domain: str | None = None) -> list[Path]:
+    drafts = build_drafts(store, scope, campaign_name, base_url=base_url, limit=limit, mint=False,
+                          sender_domain=sender_domain)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     written = []
@@ -127,7 +133,9 @@ def _derive_status(store: Store, campaign_id: int) -> str:
 def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
                   smtp: SmtpConfig, authorization: str, base_url: str,
                   dkim=None, dry_run: bool = True, limit: int = 0,
-                  mail_from: str | None = None, reply_to: str = "") -> dict[str, Any]:
+                  mail_from: str | None = None, reply_to: str = "",
+                  sender_domain: str | None = None, direct_mx: bool = False,
+                  strict_mail: bool = False) -> dict[str, Any]:
     # Live-action gates apply only when mail will actually be delivered.
     if not dry_run:
         scope.check_live_authorization(authorization)
@@ -137,8 +145,35 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
     if camp["status"] == "sent":
         raise SystemExit("campaign is already marked sent; create a new campaign for a follow-up wave")
 
+    # Sender identity resolution (live sends MUST name an operator domain:
+    # defaulting the From header to the *target* domain fails DMARC/SPF at
+    # every real gateway and reads as naked spoofing in headers).
+    dkim_domain = str(getattr(dkim, "domain", "") or "")
+    env_domain = ((sender_domain or dkim_domain
+                   or ((mail_from or "").rsplit("@", 1)[-1] if mail_from and "@" in mail_from else ""))
+                  .strip().lower())
+    if not dry_run and not env_domain:
+        raise ScopeError(
+            "live send requires an operator sender domain: pass --sender-domain, "
+            "--dkim-domain (with --dkim-key), or an explicit --mail-from on your own domain")
+    from_addr = mail_from or f"it-service@{env_domain or (scope.allowed_domains[0] if scope.allowed_domains else 'example.invalid')}"
+    if not dry_run:
+        from ..net.mailcheck import validate_sender_alignment
+        validate_sender_alignment(from_addr, dkim_domain)
+
+    mail_preflight: dict[str, Any] | None = None
+    if not dry_run and (strict_mail or dkim is not None):
+        from ..net.mailcheck import check_sender_domain
+        mail_preflight = check_sender_domain(
+            env_domain or from_addr.rsplit("@", 1)[-1],
+            selector=str(getattr(dkim, "selector", "") or ""), dkim_domain=dkim_domain)
+        for issue in mail_preflight["issues"]:
+            log().warn("sender", f"mail preflight: {issue}")
+        if strict_mail and mail_preflight["issues"]:
+            raise ScopeError("mail preflight failed (strict): " + "; ".join(mail_preflight["issues"]))
+
     drafts = build_drafts(store, scope, campaign_name, base_url=base_url, limit=limit,
-                          mint=not dry_run)
+                          mint=not dry_run, sender_domain=env_domain or None)
     if dry_run:
         pending = drafts
     else:
@@ -163,13 +198,37 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
         raise SystemExit("campaign is already being sent by another process (status claim failed)")
 
     limiter = RateLimiter(scope.max_rate_per_minute)
-    from_domain = scope.allowed_domains[0] if scope.allowed_domains else "example.invalid"
-    from_addr = mail_from or f"it-service@{from_domain}"
-    client = SmtpClient(smtp)
     sent = 0
     failures = 0
+    # Transport: one authenticated relay connection (default), or one
+    # direct-to-MX connection per recipient domain (--direct-mx). MX-direct
+    # needs no relay account but depends on the VPS egress reputation and
+    # port-25 availability; messages are still DKIM-signed and DMARC-aligned.
+    clients: dict[str, SmtpClient] = {}
+    default_client: SmtpClient | None = None
+
+    def client_for(recipient: str) -> SmtpClient:
+        nonlocal default_client
+        if not direct_mx:
+            if default_client is None:
+                default_client = SmtpClient(smtp)
+                default_client.connect()
+            return default_client
+        from ..net.dns import mx as _mx
+
+        domain = recipient.rsplit("@", 1)[-1].lower()
+        if domain not in clients:
+            records = _mx(domain)
+            if not records:
+                raise RuntimeError(f"no MX records for recipient domain {domain}")
+            cfg = SmtpConfig(host=str(records[0]["exchange"]), port=25,
+                             security="none", helo=env_domain)
+            c = SmtpClient(cfg)
+            c.connect()
+            clients[domain] = c
+        return clients[domain]
+
     try:
-        client.connect()
         for item in pending:
             person, tok, draft = item["person"], item["token"], item["draft"]
             scope.check_window()
@@ -193,7 +252,11 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
                 body_text=draft.text, body_html=html, headers=headers,
                 message_id_domain=from_addr.rsplit("@", 1)[-1], dkim=dkim,
             )
-            ok, detail = client.send(from_addr, person["email"], msg, throttle=1.5)
+            try:
+                client = client_for(person["email"])
+                ok, detail = client.send(from_addr, person["email"], msg, throttle=1.5)
+            except Exception as exc:  # per-recipient transport failure, campaign continues
+                ok, detail = False, f"{type(exc).__name__}: {exc}"
             if ok:
                 store.mark_target(tok, "sent_at")
                 sent += 1
@@ -203,13 +266,22 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
                 log().warn("sender", f"delivery failed for {person['email']}: {detail}")
             results.append(SendResult(tok, person["email"], ok, detail, draft.subject))
     finally:
-        client.close()
+        for c in list(clients.values()) + ([default_client] if default_client else []):
+            try:
+                c.close()
+            except Exception:
+                pass
         # Status always reflects DB reality, including abort/exception paths.
         store.set_campaign_status(int(camp["id"]), _derive_status(store, int(camp["id"])))
     store.event("INFO", "sender", "campaign sent",
                 {"campaign": campaign_name, "sent": sent, "failed": failures},
                 engagement_id=int(eng["id"]))
-    return _summary(campaign_name, results, dry_run=False)
+    summary = _summary(campaign_name, results, dry_run=False)
+    if mail_preflight is not None:
+        summary["mail_preflight"] = mail_preflight
+    summary["from"] = from_addr
+    summary["direct_mx"] = direct_mx
+    return summary
 
 
 def _summary(campaign_name: str, results: list[SendResult], *, dry_run: bool) -> dict[str, Any]:

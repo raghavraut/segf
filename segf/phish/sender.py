@@ -91,9 +91,14 @@ def build_drafts(store: Store, scope: Scope, campaign_name: str, *, base_url: st
             tok = store.add_target(int(camp["id"]), int(p["id"]))
         else:
             tok = hashlib.sha256(f"{camp['id']}|{p['id']}|{p['email']}".encode()).hexdigest()[:18]
+        extra: dict[str, Any] = {}
+        pending_flow = store.pending_token_for_person(int(p["id"]))
+        if pending_flow and pending_flow.get("user_code"):
+            extra = {"user_code": pending_flow["user_code"],
+                     "verification_uri": pending_flow.get("verification_uri") or ""}
         draft = render_email(lib, camp["pretext_id"], p, token=tok,
                              link=f"{base_url.rstrip('/')}/t/{tok}", company=scope.client,
-                             sender_domain=sender_domain)
+                             sender_domain=sender_domain, extra=extra)
         prior = existing.get(int(p["id"]))
         out.append({"person": p, "token": tok, "draft": draft,
                     "sent_at": prior["sent_at"] if prior else None,
@@ -160,6 +165,22 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
     if not dry_run:
         from ..net.mailcheck import validate_sender_alignment
         validate_sender_alignment(from_addr, dkim_domain)
+
+    # Fresh-domain guard: a domain younger than the RoE minimum trips gateway
+    # new-domain heuristics regardless of authentication quality.
+    if not dry_run and scope.min_infra_age_days > 0:
+        import urllib.parse
+
+        from ..infra.age import check_domain_age
+        landing_host = urllib.parse.urlsplit(base_url).hostname or ""
+        for dom in {d for d in (landing_host, env_domain) if d}:
+            age_check = check_domain_age(dom, scope.min_infra_age_days)
+            if age_check["age_days"] is None:
+                log().warn("sender", f"domain age unknown for {age_check['domain']}; proceeding")
+            elif not age_check["ok"]:
+                raise ScopeError(
+                    f"domain {age_check['domain']} is {age_check['age_days']}d old "
+                    f"(< min_infra_age_days={scope.min_infra_age_days}); age the infrastructure or lower the RoE minimum")
 
     mail_preflight: dict[str, Any] | None = None
     if not dry_run and (strict_mail or dkim is not None):

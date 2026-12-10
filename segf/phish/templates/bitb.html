@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ brand }} — Sign in</title>
+<style>
+  :root { --accent: {{ accent | default('#0067b8') }}; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:linear-gradient(160deg,#3a4a63,#1f2a3d 70%); font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  .window { width:min(920px,94vw); background:#fff; border-radius:10px; overflow:hidden;
+            box-shadow:0 24px 70px rgba(0,0,0,.45); }
+  .chrome { background:#dee1e6; padding:10px 14px; }
+  .tabs { display:flex; gap:6px; margin-bottom:10px; }
+  .tab { background:#fff; border-radius:8px 8px 0 0; padding:6px 14px; font-size:12px; color:#444; }
+  .addrbar { display:flex; align-items:center; gap:8px; background:#fff; border-radius:16px;
+             padding:7px 14px; font-size:13px; color:#202124; }
+  .lock { color:#188038; font-size:12px; }
+  .lights { display:flex; gap:8px; float:right; margin-top:2px; }
+  .lights span { width:12px; height:12px; border-radius:50%; display:inline-block; }
+  .page { padding:44px 44px 32px; max-width:460px; margin:0 auto; }
+  .brand { font-weight:600; font-size:20px; margin-bottom:6px; }
+  .product { font-size:13px; color:#616161; margin-bottom:26px; }
+  h1 { font-size:24px; font-weight:600; margin:0 0 20px; color:#1b1b1b; }
+  label { display:block; font-size:13px; margin-bottom:6px; }
+  input { width:100%; padding:10px 12px; font-size:15px; border:1px solid #8a8886; border-radius:2px; margin-bottom:16px; outline:none; }
+  input:focus { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  button { width:100%; padding:11px; background:var(--accent); color:#fff; border:0; border-radius:2px; font-size:15px; font-weight:600; cursor:pointer; }
+  .err { background:#fde7e9; border:1px solid #f1707b; color:#a4262c; font-size:13px; padding:10px 12px; border-radius:2px; margin-bottom:16px; }
+  .foot { margin-top:24px; font-size:12px; color:#616161; }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="chrome">
+    <div class="lights"><span style="background:#ff5f57"></span><span style="background:#febc2e"></span><span style="background:#28c840"></span></div>
+    <div class="tabs"><div class="tab">{{ brand }} — Sign in</div></div>
+    <div class="addrbar"><span class="lock">&#128274;</span><span>{{ bitb_url }}</span></div>
+  </div>
+  <div class="page">
+    <div class="brand">{{ brand }}</div>
+    <div class="product">{{ product | default('Sign in') }}</div>
+    <h1>Sign in</h1>
+    {% if error %}<div class="err">{{ error }}</div>{% endif %}
+    <form method="post" action="{{ action }}">
+      <input type="hidden" name="t" value="{{ token }}">
+      <label for="login">Email or username</label>
+      <input id="login" name="login" type="text" autocomplete="username" value="{{ user_email }}" required autofocus>
+      <label for="pass">Password</label>
+      <input id="pass" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+    </form>
+    <div class="foot">Protected by your organisation's sign-in policy.</div>
+  </div>
+</div>
+</body>
+</html>

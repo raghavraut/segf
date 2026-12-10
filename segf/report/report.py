@@ -51,6 +51,28 @@ def _redact_capture(kind: str, data: Any) -> Any:
         out["body_length"] = len(body)
         out["body_sha256_prefix"] = _sha12(body)
         return out
+    if kind == "oauth_token":
+        out = {k: data.get(k, "") for k in ("provider", "kind", "flow_id", "scopes", "expires_at", "claims_email")}
+        for field in ("access_token", "refresh_token", "id_token"):
+            if data.get(field):
+                out[field + "_sha256_prefix"] = _sha12(data[field])
+                out[field + "_length"] = len(str(data[field]))
+        return out
+    if kind == "aitm_token_extract":
+        tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+        return {"path": data.get("path", ""),
+                "tokens": {k: {"sha256_prefix": _sha12(v), "length": len(str(v))}
+                           for k, v in tokens.items()}}
+    if kind == "device_code_issued":
+        out = dict(data)
+        if out.get("user_code"):
+            out["user_code_sha256_prefix"] = _sha12(out.pop("user_code"))
+        return out
+    if kind == "postcapture_step":
+        return {k: v for k, v in data.items() if "token" not in k.lower() or k == "token_id"}
+    if kind == "mfa_fatigue":
+        return {"outcome": data.get("outcome", ""),
+                "attempts": len(data.get("attempts") or [])}
     return data
 
 
@@ -69,6 +91,7 @@ def gather(store: Store, engagement_name: str) -> dict[str, Any]:
             "name": c["name"], "pretext": c["pretext_id"], "status": c["status"],
             "targets": t["n"] or 0, "sent": t["sent"] or 0, "opened": t["opened"] or 0,
             "clicked": t["clicked"] or 0, "creds": t["creds"] or 0, "mfa": t["mfa"] or 0,
+            "tokens": m["captures"].get("oauth_token", 0),
             "captures": m["captures"],
         })
     sessions = [{
@@ -92,6 +115,24 @@ def gather(store: Store, engagement_name: str) -> dict[str, Any]:
                 data = {}
             captures.append({"campaign": c["name"], "kind": cap["kind"], "ts": cap["ts"],
                              "ip": cap["remote_ip"], "data": _redact_capture(cap["kind"], data)})
+    tokens_out = []
+    for trow in store.tokens(eid):
+        person = store.person(int(trow["person_id"])) if trow.get("person_id") else None
+        meta = {}
+        try:
+            meta = json.loads(trow.get("meta") or "{}")
+        except Exception:
+            meta = {}
+        tokens_out.append({
+            "id": trow["id"], "provider": trow.get("provider", ""), "kind": trow.get("kind", ""),
+            "status": trow.get("status", ""), "client_id": trow.get("client_id", ""),
+            "scopes": trow.get("scopes", ""), "email": (person or {}).get("email", ""),
+            "claims_email": meta.get("claims_email", ""), "expires_at": trow.get("expires_at"),
+            "created_at": trow.get("created_at"),
+            "access_sha256_prefix": _sha12(trow.get("access_token", "")) if trow.get("access_token") else "",
+            "refresh_sha256_prefix": _sha12(trow.get("refresh_token", "")) if trow.get("refresh_token") else "",
+            "has_refresh_token": bool(trow.get("refresh_token")),
+        })
     scores = [{"email": p["email"], "name": p["name"], "title": p["title"],
                "score": p["score"], "state": ""} for p in people]
     edges = build_edges(people)
@@ -102,7 +143,7 @@ def gather(store: Store, engagement_name: str) -> dict[str, Any]:
         events = []
     return {
         "engagement": eng, "people": scores, "campaigns": funnel, "sessions": sessions,
-        "tasks": tasks, "captures": captures, "events": events,
+        "tasks": tasks, "captures": captures, "events": events, "tokens": tokens_out,
         "edges": edges, "generated": now(),
     }
 
@@ -139,6 +180,18 @@ def findings(data: dict[str, Any]) -> list[dict[str, str]]:
                 "remediation": "Phishing-resistant MFA (FIDO2/passkeys) bound to the origin; token "
                                "binding and short session lifetimes; conditional access requiring "
                                "managed-device signals on session use.",
+            })
+        if c.get("tokens"):
+            out.append({
+                "severity": "Critical",
+                "title": f"OAuth token captured — refresh grant survives password reset ('{c['pretext']}')",
+                "detail": f"{c['tokens']} OAuth token grant(s) captured via token-first flow "
+                          f"(device-code / consent). A refresh token remains usable after a "
+                          f"password change until the grant itself is revoked.",
+                "remediation": "Disable device-code flow where unused; restrict user consent to "
+                               "verified publishers with admin approval for mail/file scopes; "
+                               "revoke grants (not just sessions) on incident response; alert on "
+                               "new enterprise-app consents and token use from anomalous ASNs.",
             })
     done_tasks = [t for t in data["tasks"] if t["status"] == "done" and t.get("completed")]
     queued_tasks = [t for t in data["tasks"] if t["status"] != "done"]

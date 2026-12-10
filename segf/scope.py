@@ -147,6 +147,7 @@ class Scope:
     send_hours: dict[str, Any] = field(default_factory=lambda: {"start": "08:00", "end": "18:00", "tz_offset": 0})
     max_recipients: int = 100
     max_rate_per_minute: float = 20
+    min_infra_age_days: int = 0
     forbidden_actions: list[str] = field(default_factory=list)
     contacts: list[str] = field(default_factory=list)
     source_path: Path | None = None
@@ -181,6 +182,7 @@ class Scope:
             send_hours=raw.get("send_hours", {"start": "08:00", "end": "18:00", "tz_offset": 0}),
             max_recipients=int(raw.get("max_recipients", 100)),
             max_rate_per_minute=float(raw.get("max_rate_per_minute", 20)),
+            min_infra_age_days=int(raw.get("min_infra_age_days", 0) or 0),
             forbidden_actions=[f.strip().lower() for f in _str_list(raw, "forbidden_actions", [])],
             contacts=_str_list(raw, "contacts", []),
             source_path=p,
@@ -189,6 +191,8 @@ class Scope:
         return s
 
     def _validate_cidrs(self) -> None:
+        if self.min_infra_age_days < 0:
+            raise ScopeError("scope.min_infra_age_days must be >= 0")
         for c in self.allowed_cidrs:
             ipaddress.ip_network(c, strict=False)  # raises ValueError on bad input
 
@@ -327,6 +331,7 @@ class Scope:
             "send_hours": self.send_hours,
             "max_recipients": self.max_recipients,
             "max_rate_per_minute": self.max_rate_per_minute,
+            "min_infra_age_days": self.min_infra_age_days,
             "forbidden_actions": self.forbidden_actions,
         }
 

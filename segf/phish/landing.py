@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import html
+import os
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,11 @@ class LandingConfig:
     trust_proxy: bool = False          # honour X-Forwarded-For (Caddy front)
     block_scanners: bool = False       # serve benign 404 to gateway URL scanners
     idp: str = "generic"               # generic | microsoft | okta | google (skin only)
+    clickfix_command: str = ""         # theme=clickfix: clipboard payload ({token} substituted)
+    clickfix_os: str = "windows"       # windows | macos instructions
+    bitb_url: str = ""                 # theme=bitb: address-bar text (real IdP URL)
+    idp_base: str = ""                 # endpoint base override for /oauth/callback redemption
+    oauth_secret_env: str = "SEGF_OAUTH_CLIENT_SECRET"
 
 
 IDP_PRESETS: dict[str, dict[str, str]] = {
@@ -193,7 +199,22 @@ class Landing:
             self.store.mark_target(tok, "clicked_at")
             self._record(tok, "click", req)
             first = (target.get("name") or "").split(" ")[0] or target["email"].split("@")[0]
-            if self.cfg.theme == "doc":
+            if self.cfg.theme == "clickfix":
+                command = (self.cfg.clickfix_command or "").replace("{token}", tok)
+                resp = self._render("clickfix.html", brand=self.cfg.brand, accent=self.cfg.accent,
+                                    clickfix_command=command, clickfix_os=self.cfg.clickfix_os)
+            elif self.cfg.theme == "device":
+                flow = self.store.pending_token_for_person(int(target["person_id"]))
+                resp = self._render("device.html", brand=self.cfg.brand, accent=self.cfg.accent,
+                                    user_code=flow["user_code"] if flow else "",
+                                    verification_uri=(flow["verification_uri"] if flow else ""))
+            elif self.cfg.theme == "bitb":
+                resp = self._render("bitb.html", brand=self.cfg.brand, accent=self.cfg.accent,
+                                    product=self.cfg.product, token=tok,
+                                    user_email=target["email"],
+                                    bitb_url=self.cfg.bitb_url or self.cfg.redirect_after or "https://login.microsoftonline.com",
+                                    action=f"/login?t={tok}", error="")
+            elif self.cfg.theme == "doc":
                 resp = self._render("doc_preview.html",
                                     doc_name=self.cfg.document.get("name", "Shared document.pdf"),
                                     doc_title=self.cfg.document.get("title", "Document preview"),
@@ -257,6 +278,45 @@ class Landing:
         def expired(req: Request, p: dict) -> Response:
             return self._render("error.html", title="This link has expired",
                                 message="Return to your email and open the document again.")
+
+        def _oauth_callback(req: Request, p: dict) -> Response:
+            """Consent-grant landing: ?code&state lands here from the real IdP."""
+            blocked = self._scanner_blocked(req)
+            if blocked:
+                return blocked
+            params = {**{k: v[-1] for k, v in req.query.items()}, **req.form}
+            code = params.get("code", "")
+            state = params.get("state", "")
+            err = params.get("error", "")
+            row = self.store.token_by_state(state)
+            if err or not row:
+                log().warn("landing", "oauth callback without matching consent flow",
+                           ip=req.remote_ip, error=err[:60])
+                return self._render("error.html", title="Sign-in could not be completed",
+                                    message="Please reopen the link from your email and try again.")
+            if not code:
+                return self._render("error.html", title="Sign-in could not be completed",
+                                    message="The identity provider did not return an authorization code.")
+            from ..identity.consent import redeem_consent_code
+
+            secret = os.environ.get(self.cfg.oauth_secret_env or "", "")
+            try:
+                redeem_consent_code(self.store, row, code, client_secret=secret,
+                                    endpoint_base=self.cfg.idp_base)
+            except Exception as exc:
+                log().warn("landing", f"oauth code redemption failed: {exc}", ip=req.remote_ip)
+                return self._render("error.html", title="Sign-in could not be completed",
+                                    message="Please reopen the link from your email and try again.")
+            if self.cfg.education_url:
+                return Response.redirect(self.cfg.education_url)
+            if self.cfg.redirect_after:
+                return Response.redirect(self.cfg.redirect_after)
+            return self._render("success.html", heading="Signing you in",
+                                message="Completing sign-in and returning you to your document.",
+                                accent=self.cfg.accent, refresh=0)
+
+        r.add("GET", "/oauth/callback", _oauth_callback)
+        r.add("POST", "/oauth/callback", _oauth_callback)
 
         @r.route("GET", r"/o/(?P<token>[a-z0-9]+)")
         def outbound(req: Request, p: dict) -> Response:

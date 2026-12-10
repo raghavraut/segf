@@ -195,6 +195,55 @@ class RateLimiter:
             return -self._tokens * 60.0 / self.per_minute
 
 
+# --------------------------------------------------------------------------- egress proxies
+def resolve_egress_proxy(template: str, person: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Fill geo/sticky placeholders in an operator egress-proxy URL template.
+
+    Residential/mobile proxy providers typically accept
+    ``http://user-country-US-city-Austin-session-<id>:pass@gate.provider:port``.
+    ``{country}``/``{city}``/``{region}`` come from the target person's recon
+    meta when known; ``{session}`` is a fresh sticky id per resolution so one
+    victim's traffic never shares a gate exit with another's. Returns
+    ``(url, session_id)``; empty template -> ``("", "")``.
+    """
+    t = (template or "").strip()
+    if not t:
+        return "", ""
+    meta: dict[str, Any] = {}
+    if person:
+        raw_meta = person.get("meta") or {}
+        if isinstance(raw_meta, str):
+            try:
+                raw_meta = json.loads(raw_meta)
+            except Exception:
+                raw_meta = {}
+        if isinstance(raw_meta, dict):
+            meta = raw_meta
+    geo = meta.get("geo") if isinstance(meta.get("geo"), dict) else {}
+    session = token(10)
+    values = {
+        "country": str(geo.get("country") or meta.get("country", "")).upper(),
+        "city": str(geo.get("city") or meta.get("city", "")).replace(" ", "_"),
+        "region": str(geo.get("region") or meta.get("region", "")).replace(" ", "_"),
+        "session": session,
+    }
+    for key, val in values.items():
+        t = t.replace("{" + key + "}", val)
+    return t, session
+
+
+def proxies_dict(proxy_url: str) -> dict[str, str] | None:
+    url = (proxy_url or "").strip()
+    if not url:
+        return None
+    return {"http": url, "https": url}
+
+
+def redact_secret(ref: str) -> str:
+    """One-line evidence form of a token value: length + sha256 prefix."""
+    return f"len={len(ref or '')} sha12={hashlib.sha256((ref or '').encode()).hexdigest()[:12]}"
+
+
 # --------------------------------------------------------------------------- time window
 def parse_hhmm(s: str) -> dt.time:
     h, m = s.split(":")

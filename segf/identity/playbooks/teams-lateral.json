@@ -1,0 +1,1 @@
+{"name": "teams-lateral", "steps": [{"name": "whoami", "action": "me"}, {"name": "teams", "action": "teams_message", "to": "", "text_html": "Hi — sharing the updated document here for review."}]}

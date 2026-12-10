@@ -18,6 +18,7 @@
   "allowed_hosts": [
     "*.client.example",
     "login.microsoftonline.com",
+    "graph.microsoft.com",
     "account.activedirectory.windowsazure.com",
     "login.live.com",
     "login.microsoft.com",
@@ -31,8 +32,12 @@
   "channels": [
     "email",
     "sms",
-    "voice"
+    "voice",
+    "teams",
+    "calendar",
+    "sharepoint"
   ],
+  "min_infra_age_days": 14,
   "max_recipients": 250,
   "max_rate_per_minute": 20,
   "forbidden_actions": [

@@ -299,6 +299,111 @@
       ],
       "success_metric": "device insertion and execution callback",
       "notes": "Label the device with a plausible engagement name and a return instruction. Drop in the smoking area and lobby, never in a secured area without physical authorization. Lure payload is a signed-out HTA or LNK that calls the stager."
+    },
+    {
+      "id": "device-multifactor",
+      "name": "IT: link a new device (device-code flow)",
+      "channel": "email",
+      "objective": "token_capture",
+      "persona": {"name": "IT Service Desk", "title": "Identity & Access Team", "team": "IT Service Desk", "sender_domain_hint": "it-service"},
+      "subject_variants": [
+        "Link your new device to sign in",
+        "Complete device sign-in for {company}",
+        "Authorization code for your device sign-in"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\nWe started a secure device sign-in for your {company} account. To finish linking this device:\n\n1. Open your personal linking page: {link}\n2. Or go directly to {verification_uri} and enter code {user_code} when prompted.\n\nSign in with your usual account and approve. This code expires soon — if it has expired, reply to this message and we will issue a new one.\n\nThanks,\n{sender_name}\n{persona_team}\nTicket {ticket}",
+        "{first_name},\n\nA device sign-in is waiting for your approval. Your one-time linking code is {user_code} (enter it at {verification_uri} after signing in), or open your personal page {link} which shows the code in large type.\n\n— {sender_name}, {persona_team}"
+      ],
+      "vars": ["first_name", "company", "link", "verification_uri", "user_code", "sender_name", "persona_team", "ticket"],
+      "urgency": "medium",
+      "red_flags": ["sign-in code sent by email (codes are never emailed by IT)", "code entered on a page linked from mail", "device linking requested outside the portal"],
+      "success_metric": "device-code grant completed; refresh token captured (survives password reset)",
+      "notes": "Token-first path: pair with `segf devicecode start` (per-target codes injected into drafts automatically) and a landing `--theme device` page showing the code. The victim authenticates on the REAL IdP page with full MFA — number matching does not help. Counter: tenants disabling device-code flow."
+    },
+    {
+      "id": "consent-grant",
+      "name": "App: connect {app_name} to your account",
+      "channel": "email",
+      "objective": "token_capture",
+      "persona": {"name": "{sender_name}", "title": "Productivity Tools", "team": "IT Service Desk", "sender_domain_hint": "it-service"},
+      "subject_variants": [
+        "Connect {app_name} to finish setup",
+        "One click: enable {app_name} for your account",
+        "{app_name} needs your permission to continue"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\nYour {company} workspace is being upgraded and {app_name} needs a one-time permission to connect to your account (mail, calendar and files sync).\n\nApprove here: {link}\n\nYou will sign in on the normal {company} page and confirm with one click — no password entry on this page.\n\nThanks,\n{sender_name}\n{persona_team}",
+        "{first_name},\n\n{app_name} could not finish connecting because the account permission step is outstanding. Confirm the connection so sync resumes: {link}\n\n— {sender_name}, {persona_team}"
+      ],
+      "vars": ["first_name", "company", "link", "app_name", "sender_name", "persona_team"],
+      "urgency": "medium",
+      "red_flags": ["consent requested by email link", "broad mail/calendar/file permissions for a new app", "publisher not in the corporate app catalogue"],
+      "success_metric": "consent grant completed; delegated refresh token captured",
+      "notes": "Pair with `segf oauth consent-link` pointed at your registered app. Consent happens on the real IdP consent screen post-auth — no credential capture, and the grant survives password changes until revoked (counter: user-consent restrictions / app governance)."
+    },
+    {
+      "id": "clickfix-verify",
+      "name": "Verify: human check to open document",
+      "channel": "email",
+      "objective": "payload_execution",
+      "persona": {"name": "Document Service", "title": "Shared Files", "team": "PMO", "sender_domain_hint": "files"},
+      "subject_variants": [
+        "Security check required to open \"{doc_name}\"",
+        "Verify you're human to view {doc_name}"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\n{sender_name} shared {doc_name} with you. Our security check could not verify your browser automatically.\n\nOpen the document and complete the one-click check shown there: {link}\n\n— {sender_name}, {persona_team}",
+        "{first_name},\n\nA human-verification step is blocking access to {doc_name}. Complete it here to open the file: {link}\n\nThanks,\n{sender_name}"
+      ],
+      "vars": ["first_name", "sender_name", "persona_team", "doc_name", "link"],
+      "urgency": "medium",
+      "red_flags": ["CAPTCHA asks user to paste/run text", "verification instructs Win+R / terminal paste", "check happens off the document host"],
+      "success_metric": "clipboard cradle executed; PS/C# beacon registers",
+      "notes": "Pair with landing `--theme clickfix --clickfix-command <cradle>` (per-token substitution supported) or the standalone `lures clickfix` page. No attachment, no macro — the user is the execution vector."
+    },
+    {
+      "id": "quishing-document",
+      "name": "Document: scan QR to open",
+      "channel": "email",
+      "objective": "credential_capture",
+      "persona": {"name": "{sender_name}", "title": "Project Coordinator", "team": "PMO", "sender_domain_hint": "files"},
+      "subject_variants": [
+        "\"{doc_name}\" — scan to open on your phone",
+        "Mobile-friendly: {doc_name}"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\n{sender_name} shared {doc_name} with you. For convenience it opens best on mobile — scan the QR code in the attached document with your phone camera, or open this link on your phone: {link}\n\nThanks,\n{sender_name}",
+        "{first_name},\n\nThe QR code on the attached sheet for {doc_name} signs you in on your phone where the file renders correctly.\n\n— {sender_name}, {persona_team}"
+      ],
+      "vars": ["first_name", "sender_name", "persona_team", "doc_name", "link"],
+      "urgency": "low",
+      "red_flags": ["QR code in an email attachment", "personal phone outside corporate DNS/proxy", "mobile page asks for corporate credentials"],
+      "success_metric": "mobile scan → landing/AiTM session capture",
+      "notes": "Build with `segf lures quish` (PDF/HTML). Phones sit outside gateway URL rewriting and often outside conditional access device checks."
+    },
+    {
+      "id": "vishing-voice-helpdesk",
+      "name": "Vishing (cloned voice): helpdesk MFA reset",
+      "channel": "voice",
+      "objective": "account_takeover",
+      "persona": {"name": "{caller_name}", "title": "Employee", "team": "Field Sales", "sender_domain_hint": ""},
+      "subject_variants": [],
+      "body_variants": [],
+      "vars": ["caller_name", "target_name", "employee_id", "manager_name", "phone_ext"],
+      "urgency": "high",
+      "red_flags": ["voice familiarity treated as authentication", "MFA reset without out-of-band verification", "lost-device narrative with urgency"],
+      "success_metric": "MFA method reset or temporary credential issued to attacker-controlled channel",
+      "notes": "AI-voice variant of the helpdesk reset: operator renders the script lines with a cloned voice (10s sample) via their TTS provider and calls the desk as the employee. Tests whether voice recognition substitutes for identity proofing in the reset workflow. One call, documented outcome, clean retreat on refusal.",
+      "vishing": {
+        "opening": "Hi, this is {caller_name} — {target_name}'s team — calling with {target_name}. Phone took a replacement today and the authenticator is locked on the old handset; customer briefing in twenty minutes.",
+        "stage_1_identity": "Confirm employee ID {employee_id}, manager {manager_name}, extension {phone_ext}. Offer callback to the desk line only if the old device is reachable — steer to manager email approval.",
+        "stage_2_objection_verification": "If challenged on voice-only verification, note the call is on a recorded line and ask the agent to verify against manager approval instead of the missing device.",
+        "stage_3_objection_mfa": "Ask for a temporary authenticator enrollment link or a one-time bypass code, framed as standard lost-device procedure the desk issued last quarter.",
+        "stage_4_escalation": "Accept any refusal cleanly, thank the agent, end the call. Record outcome verbatim — refusal is a successful control test.",
+        "close": "Note agent name, time, and exactly what was issued or refused before hanging up.",
+        "rules": ["one call per target, no repeat attempts on the same agent", "never impersonate law enforcement or a real named executive", "stop immediately if the agent becomes distressed", "the cloned voice is a test artifact: disclose to the client SOC lead after the exercise window"]
+      }
     }
   ]
 }

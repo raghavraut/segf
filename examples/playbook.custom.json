@@ -1,0 +1,10 @@
+{
+  "name": "custom-lateral",
+  "steps": [
+    {"name": "whoami", "action": "me"},
+    {"name": "snapshot", "action": "mailbox_snapshot", "top": 3},
+    {"name": "reply", "action": "reply_message", "category": "mail", "message_id": "{steps.snapshot.0.id}", "body_text": "Updated version attached — please review before the meeting."},
+    {"name": "invite", "action": "calendar_invite", "category": "calendar", "subject": "Document review", "start": "2026-12-15T09:00:00", "end": "2026-12-15T09:30:00", "attendees": ["exec@client.example"], "body": "Agenda in the shared document."},
+    {"name": "hide_rule", "action": "inbox_rule_create", "category": "persistence", "rule_name": "SEF hide replies", "subject_contains": "RE:", "move_to_deleted": true, "stop_processing": true}
+  ]
+}

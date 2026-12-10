@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS targets (
     person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     token TEXT UNIQUE NOT NULL,
     state TEXT DEFAULT 'queued',
-    sent_at TEXT, opened_at TEXT, clicked_at TEXT, cred_at TEXT, otp_at TEXT,
+    sent_at TEXT, opened_at TEXT, clicked_at TEXT, cred_at TEXT, otp_at TEXT, token_at TEXT,
     UNIQUE(campaign_id, person_id)
 );
 
@@ -117,6 +117,35 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT DEFAULT '{}'
 );
 
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    id INTEGER PRIMARY KEY,
+    engagement_id INTEGER NOT NULL,
+    campaign_id INTEGER,
+    person_id INTEGER,
+    target_token TEXT DEFAULT '',
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    client_id TEXT DEFAULT '',
+    tenant TEXT DEFAULT '',
+    scopes TEXT DEFAULT '',
+    status TEXT DEFAULT 'pending',
+    access_token TEXT DEFAULT '',
+    refresh_token TEXT DEFAULT '',
+    id_token TEXT DEFAULT '',
+    token_type TEXT DEFAULT '',
+    expires_at TEXT,
+    user_code TEXT DEFAULT '',
+    device_code TEXT DEFAULT '',
+    verification_uri TEXT DEFAULT '',
+    state TEXT DEFAULT '',
+    code_verifier TEXT DEFAULT '',
+    redirect_uri TEXT DEFAULT '',
+    meta TEXT DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_targets_campaign ON targets(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_captures_campaign ON captures(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_session ON c2_tasks(session_id, status);
@@ -138,6 +167,7 @@ class Store:
                 ("c2_tasks", "dispatched_at", "ALTER TABLE c2_tasks ADD COLUMN dispatched_at TEXT"),
                 ("c2_sessions", "last_seq", "ALTER TABLE c2_sessions ADD COLUMN last_seq INTEGER DEFAULT -1"),
                 ("events", "engagement_id", "ALTER TABLE events ADD COLUMN engagement_id INTEGER"),
+                ("targets", "token_at", "ALTER TABLE targets ADD COLUMN token_at TEXT"),
             ):
                 cols = [r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")]
                 if cols and col not in cols:
@@ -333,17 +363,17 @@ class Store:
             (tok,),
         )
 
-    _STATE_RANK = {"queued": 0, "sent": 1, "opened": 2, "clicked": 3, "credentials": 4, "mfa": 5}
+    _STATE_RANK = {"queued": 0, "sent": 1, "opened": 2, "clicked": 3, "credentials": 4, "mfa": 5, "token": 6}
 
     def mark_target(self, tok: str, field: str) -> None:
-        allowed = {"sent_at", "opened_at", "clicked_at", "cred_at", "otp_at"}
+        allowed = {"sent_at", "opened_at", "clicked_at", "cred_at", "otp_at", "token_at"}
         if field not in allowed:
             raise ValueError(field)
         state = {"sent_at": "sent", "opened_at": "opened", "clicked_at": "clicked",
-                 "cred_at": "credentials", "otp_at": "mfa"}[field]
+                 "cred_at": "credentials", "otp_at": "mfa", "token_at": "token"}[field]
         rank = self._STATE_RANK[state]
         rank_case = ("CASE state WHEN 'queued' THEN 0 WHEN 'sent' THEN 1 WHEN 'opened' THEN 2 "
-                     "WHEN 'clicked' THEN 3 WHEN 'credentials' THEN 4 WHEN 'mfa' THEN 5 ELSE 0 END")
+                     "WHEN 'clicked' THEN 3 WHEN 'credentials' THEN 4 WHEN 'mfa' THEN 5 WHEN 'token' THEN 6 ELSE 0 END")
         self._exec(
             f"UPDATE targets SET {field}=COALESCE({field}, ?), "
             f"state=CASE WHEN {rank_case} < ? THEN ? ELSE state END WHERE token=?",
@@ -454,6 +484,71 @@ class Store:
 
     def tasks(self, sid: int) -> list[dict[str, Any]]:
         return self._rows("SELECT * FROM c2_tasks WHERE session_id=? ORDER BY id", (sid,))
+
+    # ------------------------------------------------------------------ oauth tokens
+    _TOKEN_COLS = {"campaign_id", "person_id", "target_token", "provider", "kind", "client_id",
+                   "tenant", "scopes", "status", "access_token", "refresh_token", "id_token",
+                   "token_type", "expires_at", "user_code", "device_code", "verification_uri",
+                   "state", "code_verifier", "redirect_uri", "meta", "last_used_at"}
+
+    def add_token_record(self, engagement_id: int, provider: str, kind: str, **f: Any) -> int:
+        cols = {k: v for k, v in f.items() if k in self._TOKEN_COLS}
+        names = ["engagement_id", "provider", "kind"] + sorted(cols)
+        vals = [engagement_id, provider, kind] + [
+            json.dumps(cols[k], ensure_ascii=False) if k == "meta" and isinstance(cols[k], dict)
+            else cols[k] for k in sorted(cols)]
+        stamp = now()
+        names += ["created_at", "updated_at"]
+        vals += [stamp, stamp]
+        cur = self._exec(
+            f"INSERT INTO oauth_tokens({','.join(names)}) VALUES ({','.join('?' * len(names))})", vals)
+        return int(cur.lastrowid)
+
+    def update_token_record(self, token_id: int, **f: Any) -> None:
+        cols = {k: v for k, v in f.items() if k in self._TOKEN_COLS}
+        if not cols:
+            return
+        sets, args = [], []
+        for k, v in cols.items():
+            if k == "meta" and isinstance(v, dict):
+                v = json.dumps(v, ensure_ascii=False)
+            sets.append(f"{k}=?")
+            args.append(v)
+        sets.append("updated_at=?")
+        args.append(now())
+        args.append(token_id)
+        self._exec(f"UPDATE oauth_tokens SET {', '.join(sets)} WHERE id=?", args)
+
+    def token_record(self, token_id: int) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM oauth_tokens WHERE id=?", (token_id,))
+
+    def tokens(self, engagement_id: int | None = None, campaign_id: int | None = None) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM oauth_tokens WHERE 1=1", []
+        if engagement_id is not None:
+            sql += " AND engagement_id=?"
+            args.append(engagement_id)
+        if campaign_id is not None:
+            sql += " AND campaign_id=?"
+            args.append(campaign_id)
+        return self._rows(sql + " ORDER BY id", args)
+
+    def token_by_state(self, state: str) -> dict[str, Any] | None:
+        if not state:
+            return None
+        return self._one("SELECT * FROM oauth_tokens WHERE state=? AND status='pending' ORDER BY id DESC LIMIT 1", (state,))
+
+    def pending_token_for_person(self, person_id: int) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM oauth_tokens WHERE person_id=? AND status='pending' ORDER BY id DESC LIMIT 1",
+            (person_id,))
+
+    def latest_token_for_person(self, person_id: int, provider: str | None = None) -> dict[str, Any] | None:
+        sql = "SELECT * FROM oauth_tokens WHERE person_id=? AND status='complete' AND access_token!=''"
+        args: list[Any] = [person_id]
+        if provider:
+            sql += " AND provider=?"
+            args.append(provider)
+        return self._one(sql + " ORDER BY id DESC LIMIT 1", args)
 
     # ------------------------------------------------------------------ reporting
     def campaign_metrics(self, campaign_id: int) -> dict[str, Any]:

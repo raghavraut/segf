@@ -112,6 +112,14 @@ def _pick(token: str, field_name: str, options: list[str]) -> str:
     return options[idx % len(options)]
 
 
+def _device_code_placeholder(token: str) -> str:
+    """Deterministic XXXX-XXXX stand-in; real per-target codes come from a
+    started device-code flow (sender injects them via `extra`)."""
+    h = hashlib.sha256(f"{token}|user_code".encode()).hexdigest().upper()
+    raw = "".join(ch for ch in h if ch not in "01")[:8]
+    return f"{raw[:4]}-{raw[4:]}"
+
+
 def sender_identity(pretext: dict[str, Any], token: str, domain: str) -> dict[str, str]:
     idx = int(hashlib.sha256(token.encode()).hexdigest(), 16)
     name = SENDER_NAMES[idx % len(SENDER_NAMES)]
@@ -147,6 +155,10 @@ def personalisation(pretext: dict[str, Any], person: dict[str, Any], *, link: st
         "employee_id": f"E{hashlib.sha256(token.encode()).hexdigest()[:5].upper()}",
         "manager_name": "line manager on file",
         "phone_ext": "x4821",
+        "user_code": _device_code_placeholder(token),
+        "verification_uri": "https://microsoft.com/devicelogin",
+        "verification_url": "https://microsoft.com/devicelogin",
+        "app_name": "Microsoft 365",
         **sender,
     }
 

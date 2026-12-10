@@ -1,0 +1,1 @@
+{"name": "mailbox-persistence", "steps": [{"name": "whoami", "action": "me"}, {"name": "snapshot", "action": "mailbox_snapshot", "top": 3}, {"name": "hide_rule", "action": "inbox_rule_create", "category": "persistence", "rule_name": "SEF hide replies", "subject_contains": "RE:", "move_to_deleted": true, "stop_processing": true}]}

@@ -1,0 +1,1 @@
+{"name": "impact-proof", "steps": [{"name": "whoami", "action": "me"}, {"name": "snapshot", "action": "mailbox_snapshot", "top": 5}]}

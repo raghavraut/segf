@@ -244,7 +244,8 @@ def tls_info(host: str, port: int = 443, server_name: str | None = None, timeout
 
 
 def health_report(domain: str, *, landing_domain: str = "", c2_domain: str = "",
-                  landing_port: int = 8080, c2_port: int = 9443) -> dict[str, Any]:
+                  landing_port: int = 8080, c2_port: int = 9443,
+                  min_age_days: int = 0) -> dict[str, Any]:
     """DNS + public TLS (443 vhosts) separately from backend reachability.
 
     Backends bind 127.0.0.1 behind the reverse proxy, so their ports are
@@ -265,6 +266,12 @@ def health_report(domain: str, *, landing_domain: str = "", c2_domain: str = "",
         report["tcp"][label] = {"host": "127.0.0.1 (backend)", "port": port,
                                 "open": tcp_open("127.0.0.1", port)}
         report["tls"][label] = tls_info(host, 443, host)
+    try:
+        from .age import check_domain_age
+
+        report["domain_age"] = check_domain_age(domain, min_age_days)
+    except Exception as exc:
+        report["domain_age"] = {"domain": domain, "error": str(exc)}
     return report
 
 

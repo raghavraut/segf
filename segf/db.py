@@ -146,6 +146,65 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     last_used_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS autonomy_events (
+    id INTEGER PRIMARY KEY,
+    engagement_id INTEGER NOT NULL,
+    thread_id INTEGER,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    source TEXT DEFAULT '',
+    channel TEXT DEFAULT '',
+    actor_email TEXT DEFAULT '',
+    payload TEXT DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS autonomy_threads (
+    id INTEGER PRIMARY KEY,
+    engagement_id INTEGER NOT NULL,
+    campaign_id INTEGER,
+    person_id INTEGER NOT NULL,
+    objective TEXT NOT NULL,
+    channel_seq TEXT DEFAULT '',
+    state TEXT DEFAULT 'RECON',
+    status TEXT DEFAULT 'active',
+    persona TEXT DEFAULT '{}',
+    plan TEXT DEFAULT '{}',
+    compliance REAL DEFAULT 0.0,
+    skepticism REAL DEFAULT 0.0,
+    critic_blocks INTEGER DEFAULT 0,
+    state_history TEXT DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS autonomy_facts (
+    id INTEGER PRIMARY KEY,
+    thread_id INTEGER NOT NULL REFERENCES autonomy_threads(id) ON DELETE CASCADE,
+    engagement_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    source TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(thread_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS autonomy_touches (
+    id INTEGER PRIMARY KEY,
+    thread_id INTEGER NOT NULL REFERENCES autonomy_threads(id) ON DELETE CASCADE,
+    engagement_id INTEGER NOT NULL,
+    step TEXT NOT NULL,
+    state TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    direction TEXT DEFAULT 'out',
+    subject TEXT DEFAULT '',
+    body TEXT DEFAULT '',
+    status TEXT DEFAULT 'scheduled',
+    scheduled_at TEXT,
+    sent_at TEXT,
+    detail TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_targets_campaign ON targets(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_captures_campaign ON captures(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_session ON c2_tasks(session_id, status);
@@ -605,6 +664,113 @@ class Store:
             sql += " AND provider=?"
             args.append(provider)
         return self._one(sql + " ORDER BY id DESC LIMIT 1", args)
+
+    # ------------------------------------------------------------------ autonomy (1.3)
+    def add_autonomy_event(self, engagement_id: int, kind: str, *, thread_id: int | None = None,
+                           source: str = "", channel: str = "", actor_email: str = "",
+                           payload: dict | None = None) -> int:
+        cur = self._exec(
+            "INSERT INTO autonomy_events(engagement_id, thread_id, ts, kind, source, channel, actor_email, payload) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (engagement_id, thread_id, now(), kind, source, channel, actor_email,
+             json.dumps(payload or {}, ensure_ascii=False)))
+        return int(cur.lastrowid)
+
+    def autonomy_events(self, engagement_id: int, *, thread_id: int | None = None,
+                        since: str = "", limit: int = 500) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM autonomy_events WHERE engagement_id=?"
+        args: list[Any] = [engagement_id]
+        if thread_id is not None:
+            sql += " AND thread_id=?"
+            args.append(thread_id)
+        if since:
+            sql += " AND ts>=?"
+            args.append(since)
+        return self._rows(sql + " ORDER BY id DESC LIMIT ?", args + [limit])
+
+    def add_thread(self, engagement_id: int, person_id: int, objective: str, *,
+                   campaign_id: int | None = None, channel_seq: str = "", persona: dict | None = None,
+                   plan: dict | None = None) -> int:
+        stamp = now()
+        cur = self._exec(
+            "INSERT INTO autonomy_threads(engagement_id, campaign_id, person_id, objective, channel_seq, "
+            "persona, plan, compliance, skepticism, critic_blocks, state_history, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,0.0,0.0,0,'[]',?,?)",
+            (engagement_id, campaign_id, person_id, objective, channel_seq,
+             json.dumps(persona or {}, ensure_ascii=False), json.dumps(plan or {}, ensure_ascii=False),
+             stamp, stamp))
+        return int(cur.lastrowid)
+
+    def thread(self, thread_id: int) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM autonomy_threads WHERE id=?", (thread_id,))
+
+    def threads(self, engagement_id: int, *, status: str = "") -> list[dict[str, Any]]:
+        sql = "SELECT * FROM autonomy_threads WHERE engagement_id=?"
+        args: list[Any] = [engagement_id]
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        return self._rows(sql + " ORDER BY id", args)
+
+    _THREAD_COLS = {"campaign_id", "state", "status", "persona", "plan", "compliance",
+                    "skepticism", "critic_blocks", "state_history"}
+
+    def update_thread(self, thread_id: int, **f: Any) -> None:
+        cols = {k: v for k, v in f.items() if k in self._THREAD_COLS}
+        if not cols:
+            return
+        sets, args = [], []
+        for k, v in cols.items():
+            if k in ("persona", "plan", "state_history") and isinstance(v, (dict, list)):
+                v = json.dumps(v, ensure_ascii=False)
+            sets.append(f"{k}=?")
+            args.append(v)
+        sets.append("updated_at=?")
+        args.append(now())
+        args.append(thread_id)
+        self._exec(f"UPDATE autonomy_threads SET {', '.join(sets)} WHERE id=?", args)
+
+    def add_fact(self, thread_id: int, engagement_id: int, key: str, value: str,
+                 source: str = "") -> tuple[int, bool]:
+        """Returns (fact_id, conflict) — conflict when the key already holds a different value."""
+        existing = self._one(
+            "SELECT id, value FROM autonomy_facts WHERE thread_id=? AND key=?", (thread_id, key))
+        if existing:
+            return int(existing["id"]), str(existing["value"]) != str(value)
+        cur = self._exec(
+            "INSERT INTO autonomy_facts(thread_id, engagement_id, key, value, source, created_at) VALUES (?,?,?,?,?,?)",
+            (thread_id, engagement_id, key, str(value), source, now()))
+        return int(cur.lastrowid), False
+
+    def facts(self, thread_id: int) -> list[dict[str, Any]]:
+        return self._rows("SELECT * FROM autonomy_facts WHERE thread_id=? ORDER BY id", (thread_id,))
+
+    def add_touch(self, thread_id: int, engagement_id: int, *, step: str, state: str, channel: str,
+                  direction: str = "out", subject: str = "", body: str = "",
+                  scheduled_at: str | None = None) -> int:
+        cur = self._exec(
+            "INSERT INTO autonomy_touches(thread_id, engagement_id, step, state, channel, direction, subject, body, "
+            "status, scheduled_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (thread_id, engagement_id, step, state, channel, direction, subject, body,
+             "scheduled", scheduled_at, now()))
+        return int(cur.lastrowid)
+
+    def touches(self, thread_id: int) -> list[dict[str, Any]]:
+        return self._rows("SELECT * FROM autonomy_touches WHERE thread_id=? ORDER BY id", (thread_id,))
+
+    def due_touches(self, engagement_id: int, at: str) -> list[dict[str, Any]]:
+        return self._rows(
+            "SELECT * FROM autonomy_touches WHERE engagement_id=? AND status='scheduled' "
+            "AND (scheduled_at IS NULL OR scheduled_at<=?) ORDER BY scheduled_at, id", (engagement_id, at))
+
+    def update_touch(self, touch_id: int, **f: Any) -> None:
+        allowed = {"status", "subject", "body", "scheduled_at", "sent_at", "detail"}
+        cols = {k: v for k, v in f.items() if k in allowed}
+        if not cols:
+            return
+        sets = [f"{k}=?" for k in cols]
+        args = list(cols.values()) + [touch_id]
+        self._exec(f"UPDATE autonomy_touches SET {', '.join(sets)} WHERE id=?", args)
 
     # ------------------------------------------------------------------ reporting
     def campaign_metrics(self, campaign_id: int) -> dict[str, Any]:

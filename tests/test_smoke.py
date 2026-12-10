@@ -994,6 +994,127 @@ def main() -> int:
     check("cookie deletion tombstone persisted",
           bool(_caps20) and _caps20[-1].get("jar_cleared") is True and _caps20[-1].get("cookies") == {})
 
+    # 21. Autonomous operations (1.3): FSM, classifier, critic, memory, closed loop
+    from segf.autonomy.classifier import classify as _classify21
+    from segf.autonomy.critic import audit as _critic21
+    from segf.autonomy.fsm import Evidence as _Ev21, evaluate as _eval21
+    _tr21 = _eval21("RECON", _Ev21(touches_sent=1))
+    check("fsm recon->rapport on primer", _tr21 is not None and _tr21.to_state == "RAPPORT")
+    _tr21b = _eval21("REQUEST", _Ev21(compliance=0.9, skepticism=0.8, last_intent="verification_question"))
+    check("fsm request->deferral on skepticism", _tr21b is not None and _tr21b.to_state == "VERIFICATION_BYPASS")
+    _tr21c = _eval21("REQUEST", _Ev21(compliance=0.9, skepticism=0.8, last_intent="hostile"))
+    check("fsm abort dominates", _tr21c is not None and _tr21c.to_state == "ABORT")
+    _cl21 = _classify21("Who are you exactly? Please verify your identity and send that from a corporate address.")
+    check("classifier verification intent", _cl21.intent == "verification_question" and _cl21.skepticism >= 0.6)
+    _cl21b = _classify21("This is a scam, I am reporting you and blocking this number.")
+    check("classifier hostile intent", _cl21b.intent == "hostile")
+    _cl21c = _classify21("Sounds good, thank you — go ahead please.")
+    check("classifier compliance intent", _cl21c.intent == "compliance_signal" and _cl21c.compliance_delta > 0.2)
+    _v21 = _critic21(subject="hello", body="This is a red team phishing simulation, ack the SOW-2026-001")
+    check("critic blocks opsec leaks", _v21.status == "block")
+    _v21b = _critic21(subject="Update", body="The total is $48,200 for the migration.",
+                      facts={}, person_name="Vic Tim", org_name="Acme")
+    check("critic flags uncommitted amounts", _v21b.status == "warn"
+          and any("$48,200" in f for f in _v21b.findings))
+    _v21c = _critic21(subject="Update", body="The total is $48,200 for the migration.",
+                      facts={"amount": "$48,200"}, person_name="Vic Tim", org_name="Acme")
+    check("critic passes committed claims", _v21c.status == "pass")
+
+    from segf.autonomy.channels import SimulatorDriver as _Sim21
+    from segf.autonomy.memory import record_claims as _rec21
+    from segf.autonomy.orchestrator import Orchestrator as _Orch21, OrchestratorConfig as _OCfg21
+    _scope21 = Scope.load(str(_root19 / "examples" / "scope.example.json"))
+    _scope21.send_hours = {"start": "00:00", "end": "23:59", "tz_offset": 0}
+    _auto_cid21 = store.create_campaign(eid, "auto21", "it-mfa-reenroll")
+    _auto_pid21 = store.upsert_person(eid, "auto@acme.example", name="Auto Vic")
+    _sim21 = _Sim21([
+        {"text": "Thanks for the heads up, sounds good."},
+        {"text": "Yes please, go ahead and send it over."},
+        {"text": "Perfect, thank you — go ahead."},
+    ])
+    _orch21 = _Orch21(store, _scope21, {"email": _sim21},
+                      _OCfg21(min_interval_minutes=0, jitter_minutes=0,
+                              landing_base="http://127.0.0.1:8080", sender_domain="mail.example.com"))
+    _thread21 = _orch21.create_thread("auto21", "auto@acme.example", "credential",
+                                      context_hint="vendor migration to the new portal")
+    _conf21a = _rec21(store, int(_thread21["id"]), eid, {"ticket": "INC-1001"}, source="test")
+    _conf21b = _rec21(store, int(_thread21["id"]), eid, {"ticket": "INC-2002"}, source="test")
+    check("claim ledger detects contradictions", bool(_conf21b) and _conf21b[0]["key"] == "ticket")
+    for _i21 in range(6):
+        _orch21.run(max_cycles=1, interval_seconds=0)
+        if store.thread(int(_thread21["id"]))["status"] == "completed":
+            break
+    _frow21 = store.thread(int(_thread21["id"]))
+    _ftouches21 = store.touches(int(_thread21["id"]))
+    check("autonomy loop reaches handoff",
+          _frow21["status"] == "completed" and _frow21["state"] == "HANDOFF"
+          and any(t["step"] == "handoff" and t["status"] == "sent" and "/t/" in (t["body"] or "")
+                  for t in _ftouches21),
+          f"(state={_frow21['state']} status={_frow21['status']})")
+    _thread21b = _orch21.create_thread("auto21", "auto@acme.example", "credential",
+                                       context_hint="red team phishing simulation SOW-2026-001")
+    _btouches21 = store.touches(int(_thread21b["id"]))
+    check("critic blocks tainted primer touch",
+          any(t["status"] == "blocked" for t in _btouches21))
+    _thread21c = _orch21.create_thread("auto21", "auto@acme.example", "credential",
+                                       context_hint="quarterly vendor review")
+    _orch21.inject(int(_thread21c["id"]), "This sounds like a scam. Stop contacting me, I am reporting you.")
+    _aborted21 = store.thread(int(_thread21c["id"]))
+    check("hostile reply aborts thread", _aborted21["state"] == "ABORT" and _aborted21["status"] == "aborted")
+    for _b21 in range(3):
+        store.add_autonomy_event(eid, "bounce_hard", thread_id=int(_thread21b["id"]),
+                                 payload={"detail": "550 mailbox unavailable"})
+    _wd21 = _orch21.watchdog()
+    check("watchdog throttles on bounce spike",
+          any("throttled" in a for a in _wd21["actions"]))
+
+    # 22. OSINT ingestion + trust-graph suggestions (monkeypatched collectors, loopback store)
+    import contextlib as _ctxlib22
+    import io as _io22
+    import types as _types22
+    import segf.recon.collect as _collect22
+    _orig_dns22 = _collect22.dns_inventory
+    _orig_crt22 = _collect22.subdomains_crtsh
+    _orig_gh22 = _collect22.github_commit_emails
+    _collect22.dns_inventory = lambda d, s: {"mx": [{"exchange": "mx.acme.example"}], "spf": ["v=spf1 -all"]}  # type: ignore[assignment]
+    _collect22.subdomains_crtsh = lambda d, s: ["a.acme.example", "b.acme.example"]  # type: ignore[assignment]
+    _collect22.github_commit_emails = lambda org, repo, token=None: [  # type: ignore[assignment]
+        {"email": "gh@acme.example", "name": "GH User"}, {"email": "gh@acme.example", "name": "GH User"}]
+    try:
+        from segf.cli import cmd_autonomy_ingest_osint as _ingest22, cmd_autonomy_suggest as _suggest22
+
+        class _Cap22:
+            def __init__(self):
+                self.buffer = _io22.BytesIO()
+
+            def write(self, _s):
+                pass
+
+            def flush(self):
+                pass
+
+        _ns22 = _types22.SimpleNamespace(scope=str(_root19 / "examples" / "scope.example.json"),
+                                         db=str(store.path), domain="acme.example",
+                                         github_org="acme", github_repo="", scrape_url="", max_pages=12)
+        _cap22 = _Cap22()
+        with _ctxlib22.redirect_stdout(_cap22):
+            _rc22 = _ingest22(_ns22)
+        _sum22 = json.loads(_cap22.buffer.getvalue().decode("utf-8"))
+        check("osint ingest resolves entities",
+              _rc22 == 0 and _sum22["sources"]["crtsh_subdomains"] == 2
+              and store.person_by_email(eid, "gh@acme.example") is not None)
+        _cap22b = _Cap22()
+        with _ctxlib22.redirect_stdout(_cap22b):
+            _rc22b = _suggest22(_types22.SimpleNamespace(
+                scope=str(_root19 / "examples" / "scope.example.json"), db=str(store.path), top=5))
+        _sug22 = json.loads(_cap22b.buffer.getvalue().decode("utf-8"))
+        check("trust-graph suggestions render",
+              _rc22b == 0 and isinstance(_sug22.get("entry_points"), list) and len(_sug22["entry_points"]) >= 1)
+    finally:
+        _collect22.dns_inventory = _orig_dns22  # type: ignore[assignment]
+        _collect22.subdomains_crtsh = _orig_crt22  # type: ignore[assignment]
+        _collect22.github_commit_emails = _orig_gh22  # type: ignore[assignment]
+
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

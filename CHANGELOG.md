@@ -5,6 +5,27 @@ All notable changes to SEF are recorded here. Versioning follows
 both `pyproject.toml` and `segf/__init__.py` (`__version__`), guarded by a
 smoke-suite sync check.
 
+## [1.3.0] — autonomous operations
+
+- Closed-loop autonomy layer (`segf/autonomy/`): event-driven orchestrator
+  with continuous OSINT ingestion + entity resolution (`autonomy ingest-osint`),
+  trust-graph entry-point suggestions (`autonomy suggest`, reusing the
+  recon graph ranker), and per-target threads.
+- Persuasion FSM (RECON→RAPPORT→CONTEXT_PRIMER→REQUEST→VERIFICATION_BYPASS→
+  HANDOFF/ABORT) with evidence-gated transitions; terminal payloads
+  (device-code, consent, landing links) mint only at HANDOFF.
+- Dual-layer memory: committed-fact ledger per thread with contradiction
+  detection, episodic touch/event history, generation context compression.
+- Pre-dispatch critic (OpSec-leak/spam blocks, hallucinated-claim and tone
+  warnings) and OpSec watchdog (hostility → persona burn, bounces → throttle).
+- Channel bus: email (SMTP+IMAP), Teams via captured token, chat webhooks,
+  voice-script rendering, simulator driver; timezone-aware scheduling with
+  jitter and minimum inter-touch intervals.
+- CLI: `autonomy init-thread/run/status/thread/inject/abort/ingest-osint/suggest`.
+  Dry-run by default; `--live` requires the RoE authorization reference.
+- Smoke suite: 149 checks (added FSM/classifier/critic/memory units and a
+  full simulator-driven loop to HANDOFF/completed).
+
 ## [1.2.1] — production hardening
 
 - Ruff lint clean (`F`, `E9` pinned in `pyproject.toml`); 28 unused-import /

@@ -240,6 +240,72 @@ Reports gain a Critical finding per OAuth-token campaign
 and token evidence is redacted to lengths + SHA-256 prefixes like every
 other secret.
 
+## Autonomous operations (1.3) — closed-loop threads
+
+1.3 pivots the framework from operator-driven campaigns to an **event-driven,
+stateful loop** (`segf/autonomy/`), still entirely inside the RoE: the
+orchestrator cannot send outside the window, contact hours, authorized
+channels or forbidden-action list, and every outbound touch passes a
+pre-dispatch critic. Generation is planner-bound and templated — autonomy
+means the observe→plan→act→evaluate cycle runs itself, not that a model
+free-associates at targets.
+
+```
+segf autonomy suggest --top 10                     # trust-graph entry points
+segf autonomy ingest-osint --domain client.example --github-org client   # collectors -> entity-resolved store (cron it)
+segf --scope roe.json autonomy init-thread --campaign wave1 \
+     --email vic@client.example --objective device_code --context "vendor migration"
+segf --scope roe.json autonomy run --live --authorization <ref> \
+     --smtp-host relay.example --smtp-port 587 --smtp-security starttls --smtp-password-env SEGF_SMTP_PASS \
+     --imap-host imap.example --imap-user ops@... --imap-password-env SEGF_IMAP_PASS \
+     --device-client-id <id> --cycles 500 --interval 300
+segf --scope roe.json autonomy status              # thread states/scores
+segf --scope roe.json autonomy thread --id 1       # facts ledger, touches, events
+segf --scope roe.json autonomy inject --thread 1 --text "Sounds good, thanks"   # simulated/bridged reply
+segf --scope roe.json autonomy abort --thread 1 --reason "persona burned"
+```
+
+How the loop works:
+
+- **Ingestion & entity resolution** — `ingest-osint` runs the existing
+  collectors (DNS, crt.sh, site scrape, GitHub commits) into the store;
+  people upsert by email, so duplicates across sources merge. Trust-graph
+  ranking (`suggest`, existing `recon/graph.py`) scores entry points and
+  maps crown-jewel paths; the planner turns the pick into a thread.
+- **Persuasion FSM** — `RECON → RAPPORT → CONTEXT_PRIMER → REQUEST →
+  VERIFICATION_BYPASS → HANDOFF / ABORT`. Transitions need concrete
+  evidence (a delivered primer, a classified reply, measured
+  compliance/skepticism); skepticism spikes detour to a deferral touch,
+  hostility aborts. The terminal payload (device-code/code link, consent
+  URL, or landing link) is minted only in HANDOFF.
+- **Dual-layer memory** — long-term: people/assets/graph in the engagement
+  DB. Episodic: per-thread committed-fact ledger (`autonomy_facts`) +
+  touch/event history. Every checkable claim an outbound message makes is
+  committed before use and cross-checked at generation; inbound claims
+  that contradict the ledger bump skepticism.
+- **Critic** — every touch is audited pre-dispatch: OpSec leaks block,
+  spam-score overload blocks, uncommitted amounts/tickets/dates/names and
+  tone drift warn. Three blocks burn the persona.
+- **Channel bus** — one interface (`send`/`poll`) over email (SMTP send +
+  IMAP poll, DMARC-aligned), Teams via captured Graph token, generic chat
+  webhooks (Slack/WhatsApp bridges), a voice-script driver (renders the
+  cloned-voice call script; a human places the call), and a simulator
+  driver for lab runs (`--simulate replies.json`). Scheduling is
+  timezone-aware (per-person meta `tz`/`tz_offset`, else RoE hours) with
+  jitter and minimum inter-touch intervals.
+- **Watchdog** — hostility spikes abort active threads (persona burn,
+  scheduled touches cancelled); hard-bounce spikes double the minimum
+  interval. Blast-radius containment is automatic, not operator-dependent.
+
+Honest limits (unchanged bottlenecks): the classifier is a transparent
+heuristic, not an LLM judge; voice/video is script-rendering only — no
+telephony, no real-time dialogue, so out-of-band knowledge checks remain
+an operator-in-the-loop problem; chat inbound depends on your webhook/
+IMAP bridge (`autonomy inject` is the manual seam); and infrastructure
+provisioning (aged domains, numbers, residential egress) stays an
+operator checklist the planner emits — the framework still never
+registers accounts or buys numbers.
+
 ## Scope file
 
 See `examples/scope.example.json` (lab) or `examples/scope.real.template.json` (live IdP hosts pre-listed for AiTM). Mandatory: `engagement`, `client`,
@@ -263,7 +329,7 @@ systems you are contracted to test, within the signed RoE.
 ## Tests
 
 ```bash
-python tests/test_smoke.py     # 133 checks, loopback only, temp DB (incl. live PS/C# beacon, fake-IdP device-code/consent, fake-Graph playbook, AiTM/DNS flows where the host allows)
+python tests/test_smoke.py     # 149 checks, loopback only, temp DB (incl. live PS/C# beacon, fake-IdP device-code/consent, fake-Graph playbook, autonomous-loop simulator, AiTM/DNS flows where the host allows)
 ```
 
 Covers scope gates, import/scoring, DNS codec, DKIM, pretext rendering,

@@ -1073,6 +1073,255 @@ def cmd_fatigue_run(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- autonomy (1.3)
+def _thread_summary(store: Store, row: dict) -> dict:
+    person = store.person(int(row["person_id"])) if row.get("person_id") else {}
+    return {"id": row["id"], "email": (person or {}).get("email", ""),
+            "objective": row.get("objective", ""), "state": row.get("state", ""),
+            "status": row.get("status", ""), "channel_seq": row.get("channel_seq", ""),
+            "compliance": float(row.get("compliance") or 0),
+            "skepticism": float(row.get("skepticism") or 0),
+            "critic_blocks": row.get("critic_blocks", 0),
+            "created_at": row.get("created_at"), "updated_at": row.get("updated_at")}
+
+
+def _autonomy_orchestrator(args, drivers: dict, *, store: Store | None = None):
+    from .autonomy.orchestrator import Orchestrator, OrchestratorConfig
+    scope = _scope(args)
+    cfg = OrchestratorConfig(
+        landing_base=getattr(args, "base_url", "") or "http://127.0.0.1:8080",
+        sender_domain=getattr(args, "sender_domain", "") or "it-service.example",
+        min_interval_minutes=float(getattr(args, "min_interval_minutes", 240) or 240),
+        device_client_id=getattr(args, "device_client_id", "") or "",
+        device_provider_name=getattr(args, "device_provider", "microsoft") or "microsoft",
+        device_tenant=getattr(args, "device_tenant", "common") or "common",
+        device_okta_domain=getattr(args, "device_okta_domain", "") or "",
+        device_endpoint_base=getattr(args, "device_endpoint_base", "") or "",
+        consent_client_id=getattr(args, "consent_client_id", "") or "",
+        consent_redirect_uri=getattr(args, "consent_redirect_uri", "") or "",
+    )
+    return Orchestrator(store or _store(args), scope, drivers, cfg)
+
+
+def _autonomy_drivers(args, scope, store: Store, *, live: bool) -> dict:
+    from .autonomy.channels import (
+        DryRunDriver, EmailDriver, SimulatorDriver, TeamsDriver, VoiceScriptDriver, WebhookDriver,
+    )
+    drivers: dict = {}
+    if getattr(args, "simulate", ""):
+        from .autonomy.channels import load_simulator
+        drivers["email"] = load_simulator(args.simulate)
+    else:
+        dkim = None
+        if getattr(args, "dkim_key", ""):
+            from .net.dkim import DKIMSigner
+            dkim = DKIMSigner(domain=getattr(args, "sender_domain", "") or "it-service.example",
+                              selector=getattr(args, "dkim_selector", "segf1"),
+                              private_key_pem=Path(args.dkim_key).read_bytes())
+        sender_domain = getattr(args, "sender_domain", "") or "it-service.example"
+        drivers["email"] = EmailDriver(
+            smtp_config={"host": getattr(args, "smtp_host", "127.0.0.1"),
+                         "port": int(getattr(args, "smtp_port", 25) or 25),
+                         "user": getattr(args, "smtp_user", "") or "",
+                         "password_env": getattr(args, "smtp_password_env", "") or "",
+                         "security": getattr(args, "smtp_security", "none") or "none",
+                         "helo": getattr(args, "helo", "") or ""},
+            from_addr=getattr(args, "from_addr", "") or f"it-service@{sender_domain}",
+            dkim=dkim,
+            imap_host=getattr(args, "imap_host", "") or "",
+            imap_user=getattr(args, "imap_user", "") or "",
+            imap_password_env=getattr(args, "imap_password_env", "") or "")
+    if os.environ.get(getattr(args, "chat_webhook_env", "SEGF_CHAT_WEBHOOK") or ""):
+        drivers["chat"] = WebhookDriver(url_env=getattr(args, "chat_webhook_env", "SEGF_CHAT_WEBHOOK"))
+    if int(getattr(args, "teams_token_id", 0) or 0):
+        from .identity.device import provider_for_row
+        from .identity.postcapture import ensure_fresh_token
+
+        row = _load_token_row(args, int(args.teams_token_id))
+        row = ensure_fresh_token(store, row, proxies=os.environ.get("SEGF_EGRESS_PROXY", ""))
+        _ = provider_for_row
+        drivers["teams"] = TeamsDriver(access_token=row.get("access_token") or "")
+        drivers.setdefault("chat", drivers["teams"])
+    if "voice" in (scope.channels or []):
+        drivers["voice"] = VoiceScriptDriver()
+    if not live:
+        drivers = {k: (v if isinstance(v, SimulatorDriver) else DryRunDriver(v))
+                   for k, v in drivers.items()}
+    return drivers
+
+
+def cmd_autonomy_init_thread(args) -> int:
+    _scope(args)  # validate the RoE loads; planning itself sends nothing
+    store = _store(args)
+    orch = _autonomy_orchestrator(args, {}, store=store)
+    thread = orch.create_thread(args.campaign, args.email, args.objective,
+                                context_hint=getattr(args, "context", "") or "")
+    summary = _thread_summary(store, thread)
+    plan = thread.get("_plan") or {}
+    summary["pretext"] = plan.get("pretext_id", "")
+    summary["steps"] = [s.get("step") for s in plan.get("steps") or []]
+    summary["infra_requirements"] = plan.get("infra_requirements") or []
+    _j(summary)
+    return 0
+
+
+def cmd_autonomy_run(args) -> int:
+    scope = _scope(args)
+    store = _store(args)
+    live = bool(getattr(args, "live", False))
+    if live:
+        scope.check_live_authorization(getattr(args, "authorization", "") or "")
+        scope.check_window()
+    drivers = _autonomy_drivers(args, scope, store, live=live)
+    orch = _autonomy_orchestrator(args, drivers, store=store)
+    summary = orch.run(max_cycles=int(getattr(args, "cycles", 20) or 20),
+                       interval_seconds=float(getattr(args, "interval", 60) or 60))
+    summary["live"] = live
+    _j(summary)
+    return 0
+
+
+def cmd_autonomy_status(args) -> int:
+    scope = _scope(args)
+    store = _store(args)
+    eng = _engagement(store, scope.engagement)
+    rows = store.threads(int(eng["id"]))
+    _j([_thread_summary(store, r) for r in rows])
+    return 0
+
+
+def cmd_autonomy_thread(args) -> int:
+    scope = _scope(args)
+    store = _store(args)
+    eng = _engagement(store, scope.engagement)
+    row = store.thread(int(args.id))
+    if not row or int(row["engagement_id"]) != int(eng["id"]):
+        raise SystemExit(f"thread {args.id} not found in engagement")
+    detail = _thread_summary(store, row)
+    detail["persona"] = json.loads(row.get("persona") or "{}")
+    detail["plan"] = json.loads(row.get("plan") or "{}")
+    detail["state_history"] = json.loads(row.get("state_history") or "[]")
+    detail["facts"] = {f["key"]: f["value"] for f in store.facts(int(row["id"]))}
+    detail["touches"] = [{k: t.get(k) for k in ("id", "step", "state", "channel", "direction",
+                                                "subject", "status", "scheduled_at", "sent_at", "detail")}
+                         for t in store.touches(int(row["id"]))]
+    events = []
+    for e in store.autonomy_events(int(eng["id"]), thread_id=int(row["id"]), limit=100):
+        ev = dict(e)
+        try:
+            ev["payload"] = json.loads(ev.get("payload") or "{}")
+        except Exception:
+            pass
+        events.append(ev)
+    detail["events"] = list(reversed(events))
+    _j(detail)
+    return 0
+
+
+def cmd_autonomy_inject(args) -> int:
+    store = _store(args)
+    orch = _autonomy_orchestrator(args, {}, store=store)
+    updated = orch.inject(int(args.thread), args.text,
+                          channel=getattr(args, "channel", "email") or "email",
+                          actor=getattr(args, "from_addr", "") or "")
+    if updated is None:
+        raise SystemExit(f"thread {args.thread} not found")
+    _j(_thread_summary(store, updated))
+    return 0
+
+
+def cmd_autonomy_abort(args) -> int:
+    store = _store(args)
+    orch = _autonomy_orchestrator(args, {}, store=store)
+    orch.abort_thread(int(args.thread), getattr(args, "reason", "") or "operator abort")
+    _j(_thread_summary(store, store.thread(int(args.thread))))
+    return 0
+
+
+def cmd_autonomy_ingest_osint(args) -> int:
+    """Continuous-ingestion step: run collectors, entity-resolve into the
+    engagement store (upsert by email merges duplicates across sources),
+    and log an autonomy event per source. Run it on a schedule (cron/systemd
+    timer) for a continuous feed; each run is fully scope-gated by the
+    collectors themselves."""
+    from .recon.collect import dns_inventory, github_commit_emails, scrape_site, subdomains_crtsh
+    scope = _scope(args)
+    store = _store(args)
+    eng = _engagement(store, scope.engagement)
+    eid = int(eng["id"])
+    before = {p["email"] for p in store.people(eid)}
+    summary: dict[str, Any] = {"domain": args.domain, "sources": {}}
+    inv = dns_inventory(args.domain, scope)
+    summary["sources"]["dns"] = {k: (len(v) if isinstance(v, (list, dict)) else v)
+                                 for k, v in (inv or {}).items() if k in ("mx", "spf", "dmarc", "a", "aaaa", "txt")}
+    store.add_autonomy_event(eid, "osint_ingested", source="dns",
+                             payload={"domain": args.domain})
+    subs = subdomains_crtsh(args.domain, scope)
+    for name in subs:
+        store.add_asset(eid, "host", name)
+    summary["sources"]["crtsh_subdomains"] = len(subs)
+    store.add_autonomy_event(eid, "osint_ingested", source="crtsh",
+                             payload={"domain": args.domain, "count": len(subs)})
+    if getattr(args, "scrape_url", ""):
+        result = scrape_site(args.scrape_url, scope, max_pages=int(getattr(args, "max_pages", 12) or 12))
+        for email in result.get("emails") or []:
+            store.upsert_person(eid, email, source="web-auto")
+        summary["sources"]["scrape_emails"] = len(result.get("emails") or [])
+        store.add_autonomy_event(eid, "osint_ingested", source="scrape",
+                                 payload={"url": args.scrape_url,
+                                          "count": len(result.get("emails") or [])})
+    if getattr(args, "github_org", ""):
+        token = os.environ.get("GITHUB_TOKEN") or None
+        commits = github_commit_emails(args.github_org, getattr(args, "github_repo", "") or "", token=token)
+        added = 0
+        for c in commits or []:
+            email = (c.get("email") or "").strip().lower() if isinstance(c, dict) else ""
+            if email and "@" in email:
+                store.upsert_person(eid, email, name=str(c.get("name") or ""), source="github-auto")
+                added += 1
+        summary["sources"]["github_commit_emails"] = added
+        store.add_autonomy_event(eid, "osint_ingested", source="github",
+                                 payload={"org": args.github_org, "count": added})
+    after = {p["email"] for p in store.people(eid)}
+    summary["new_people"] = len(after - before)
+    summary["total_people"] = len(after)
+    _j(summary)
+    return 0
+
+
+def cmd_autonomy_suggest(args) -> int:
+    """Trust-graph entry-point suggestions: rank people, map crown-jewel
+    paths, and recommend an objective per entry point."""
+    from .recon.graph import attack_path, build_edges, rank
+    scope = _scope(args)
+    store = _store(args)
+    eng = _engagement(store, scope.engagement)
+    people = store.people(int(eng["id"]))
+    scores = rank(people)
+    edges = build_edges(people)
+    try:
+        paths = attack_path(people, scores, edges)
+    except Exception:
+        paths = []
+    by_email = {p["email"]: p for p in people}
+    out = []
+    for s in scores[: int(getattr(args, "top", 10) or 10)]:
+        person = by_email.get(s.email) or {}
+        dept_text = f"{person.get('dept', '')} {person.get('title', '')}".lower()
+        if any(k in dept_text for k in ("finance", "payroll", "accounts", "billing")):
+            objective = "consent"
+        elif any(k in dept_text for k in ("helpdesk", "help desk", "service desk", "it ", "identity")):
+            objective = "device_code"
+        else:
+            objective = "credential"
+        entry = s.as_dict()
+        entry.update({"name": person.get("name", ""), "title": person.get("title", ""),
+                      "dept": person.get("dept", ""), "recommended_objective": objective})
+        out.append(entry)
+    _j({"entry_points": out, "attack_paths": paths[:5]})
+    return 0
+
+
 def cmd_beacon_cs(args) -> int:
     from .c2.csbeacon import compile_cs_beacon, write_cs_beacon
     from .c2.protocol import psk_from
@@ -1340,6 +1589,45 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--base-url", default=""); w.add_argument("--count", type=int, default=5)
     w.add_argument("--interval", type=float, default=15.0); w.add_argument("--poll-timeout", type=float, default=30.0)
     w.add_argument("--egress-proxy", default=""); w.add_argument("--authorization", required=True)
+
+    # autonomy (1.3 closed-loop operations)
+    au = sub.add_parser("autonomy", help="autonomous closed-loop SE operations (FSM + critic + channel bus)")
+    ausp = au.add_subparsers(dest="autonomy_cmd")
+    def auadd(name, fn, **kw):
+        q = ausp.add_parser(name, **kw); q.set_defaults(func=fn); return q
+    q = auadd("init-thread", cmd_autonomy_init_thread, help="plan a thread for one target + objective")
+    q.add_argument("--campaign", required=True); q.add_argument("--email", required=True)
+    q.add_argument("--objective", required=True, choices=["device_code", "consent", "credential", "clickfix"])
+    q.add_argument("--context", default=""); q.add_argument("--base-url", default="http://127.0.0.1:8080")
+    q.add_argument("--sender-domain", default="it-service.example")
+    q.add_argument("--device-client-id", default=""); q.add_argument("--consent-client-id", default="")
+    q = auadd("run", cmd_autonomy_run, help="run the observe-plan-act loop (dry-run unless --live)")
+    q.add_argument("--cycles", type=int, default=20); q.add_argument("--interval", type=float, default=60)
+    q.add_argument("--live", action="store_true"); q.add_argument("--authorization", default="")
+    q.add_argument("--base-url", default="http://127.0.0.1:8080"); q.add_argument("--sender-domain", default="it-service.example")
+    q.add_argument("--from-addr", default=""); q.add_argument("--min-interval-minutes", type=float, default=240)
+    q.add_argument("--smtp-host", default="127.0.0.1"); q.add_argument("--smtp-port", type=int, default=25)
+    q.add_argument("--smtp-security", default="none", choices=["none", "starttls", "ssl"])
+    q.add_argument("--smtp-user", default=""); q.add_argument("--smtp-password-env", default=""); q.add_argument("--helo", default="")
+    q.add_argument("--dkim-key", default=""); q.add_argument("--dkim-selector", default="segf1")
+    q.add_argument("--imap-host", default=""); q.add_argument("--imap-user", default=""); q.add_argument("--imap-password-env", default="")
+    q.add_argument("--chat-webhook-env", default="SEGF_CHAT_WEBHOOK"); q.add_argument("--teams-token-id", type=int, default=0)
+    q.add_argument("--simulate", default="", help="JSON file of scripted inbound replies (lab)")
+    q.add_argument("--device-client-id", default=""); q.add_argument("--device-provider", default="microsoft", choices=["microsoft", "google", "okta"])
+    q.add_argument("--device-tenant", default="common"); q.add_argument("--device-okta-domain", default=""); q.add_argument("--device-endpoint-base", default="")
+    q.add_argument("--consent-client-id", default=""); q.add_argument("--consent-redirect-uri", default="")
+    auadd("status", cmd_autonomy_status, help="list threads for the engagement")
+    q = auadd("thread", cmd_autonomy_thread, help="thread detail: facts, touches, events"); q.add_argument("--id", type=int, required=True)
+    q = auadd("inject", cmd_autonomy_inject, help="inject a simulated inbound reply (classifies + transitions)")
+    q.add_argument("--thread", type=int, required=True); q.add_argument("--text", required=True)
+    q.add_argument("--channel", default="email"); q.add_argument("--from-addr", default="")
+    q = auadd("abort", cmd_autonomy_abort, help="burn a persona/thread")
+    q.add_argument("--thread", type=int, required=True); q.add_argument("--reason", default="operator abort")
+    q = auadd("ingest-osint", cmd_autonomy_ingest_osint, help="run collectors + entity resolution into the store (schedule with cron/timer)")
+    q.add_argument("--domain", required=True); q.add_argument("--github-org", default=""); q.add_argument("--github-repo", default="")
+    q.add_argument("--scrape-url", default=""); q.add_argument("--max-pages", type=int, default=12)
+    q = auadd("suggest", cmd_autonomy_suggest, help="trust-graph entry-point suggestions")
+    q.add_argument("--top", type=int, default=10)
 
     # c2
     c2p = sub.add_parser("c2", help="command server")

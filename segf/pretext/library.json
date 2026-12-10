@@ -1,0 +1,304 @@
+{
+  "version": 2,
+  "pretexts": [
+    {
+      "id": "it-mfa-reenroll",
+      "name": "IT: mandatory MFA re-enrollment",
+      "channel": "email",
+      "objective": "mfa_relay",
+      "persona": {
+        "name": "IT Service Desk",
+        "title": "Identity & Access Team",
+        "team": "IT Service Desk",
+        "sender_domain_hint": "it-service"
+      },
+      "subject_variants": [
+        "Action required: re-enroll MFA by {deadline}",
+        "Your sign-in method expires today — re-enroll now",
+        "IT notice: authentication method update for {company}"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\nOur identity provider is retiring the legacy MFA method on your account. You have until {deadline} to re-enroll before sign-in is blocked.\n\nRe-enrollment takes about two minutes and must be completed from a device you normally use.\n\nRe-enroll: {link}\n\nIf you have already completed this, no further action is needed.\n\nThanks,\n{sender_name}\n{persona_team}\nTicket {ticket}",
+        "Hi {first_name},\n\nA routine audit flagged your account for an authentication method refresh. Access will be interrupted at the next sign-in attempt unless the new method is registered.\n\nComplete the re-enrollment here: {link}\n\nReference: {ticket}\n\n— {sender_name}, {persona_team}",
+        "{first_name},\n\nWe are migrating all {company} accounts to phishing-resistant MFA this week. Your current method is scheduled for removal on {deadline}.\n\nRegister a new device: {link}\n\nIf the link expires, reply to this message and the desk will issue a new one.\n\n{sender_name}\n{persona_team}"
+      ],
+      "vars": ["first_name", "company", "deadline", "link", "sender_name", "persona_team", "ticket"],
+      "urgency": "high",
+      "red_flags": [
+        "deadline pressure on an identity action",
+        "link host does not match the corporate IdP",
+        "unsolicited request to register an authentication device"
+      ],
+      "success_metric": "credential + OTP relayed through AiTM, session cookie replayed",
+      "notes": "Highest-yield pretext against Microsoft 365 / Okta estates. Pair with an AiTM proxy; a static credential page wastes the click because the target will fail MFA on the real IdP and self-report."
+    },
+    {
+      "id": "vpn-cert-expiry",
+      "name": "IT: VPN certificate expiry",
+      "channel": "email",
+      "objective": "credential_capture",
+      "persona": {
+        "name": "Network Operations",
+        "title": "Network Security Operations",
+        "team": "Network Operations Centre",
+        "sender_domain_hint": "netops"
+      },
+      "subject_variants": [
+        "VPN certificate expires today — renew before 17:00",
+        "[{company}] Remote access certificate renewal required",
+        "Action required: your VPN profile is out of date"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\nThe client certificate for your VPN profile expires at {deadline}. Connections will fail after that until the profile is renewed.\n\nRenew your profile: {link}\n\nYou will be asked to sign in with your {company} account to bind the new certificate to your device.\n\nNetwork Operations",
+        "{first_name},\n\nOur gateway is rotating certificates. Your device still holds the old profile and will be rejected at the next connection attempt.\n\nDownload and install the renewed profile: {link}\n\nKeep the existing profile until the new one is confirmed working.\n\n— {persona_team}"
+      ],
+      "vars": ["first_name", "company", "deadline", "link", "persona_team"],
+      "urgency": "high",
+      "red_flags": [
+        "certificate installation requested by email",
+        "credential prompt reached from a mail link",
+        "no change ticket referenced"
+      ],
+      "success_metric": "credentials captured; if portal is federated, session cookie captured",
+      "notes": "Works best against organisations with a self-hosted VPN portal that is not behind the corporate SSO, so the login page can be cloned exactly."
+    },
+    {
+      "id": "shared-document",
+      "name": "Document share notification",
+      "channel": "email",
+      "objective": "credential_capture",
+      "persona": {
+        "name": "{sender_name}",
+        "title": "Project Coordinator",
+        "team": "PMO",
+        "sender_domain_hint": "files"
+      },
+      "subject_variants": [
+        "{sender_name} shared \"{doc_name}\" with you",
+        "Review requested: {doc_name}",
+        "You have a new shared document: {doc_name}"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\n{sender_name} shared a document with you in {company} Workspace.\n\n{doc_name}\n\nOpen document: {link}\n\nThis link is unique to you and expires in 7 days.",
+        "{first_name},\n\nI have added you to the review cycle for {doc_name}. Could you take a look before {deadline}?\n\nOpen in Workspace: {link}\n\nThanks,\n{sender_name}"
+      ],
+      "vars": ["first_name", "company", "sender_name", "doc_name", "deadline", "link"],
+      "urgency": "medium",
+      "red_flags": [
+        "unexpected document from an unfamiliar sender",
+        "file-sharing domain differs from the corporate tenant",
+        "login prompt appears before any document preview"
+      ],
+      "success_metric": "SSO credential capture; document-preview lure raises click rate 2-3x over generic notices",
+      "notes": "Preview-then-login flow is the strongest converter: show a blurred document skeleton, then redirect to the IdP clone."
+    },
+    {
+      "id": "payroll-direct-deposit",
+      "name": "Payroll: direct deposit verification",
+      "channel": "email",
+      "objective": "credential_capture",
+      "persona": {
+        "name": "Payroll Services",
+        "title": "Payroll Operations",
+        "team": "People Operations",
+        "sender_domain_hint": "payroll"
+      },
+      "subject_variants": [
+        "Verify your direct deposit before the {month} run",
+        "Payroll: banking details need confirmation",
+        "Action needed: {month} payslip and deposit details"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\nThe {month} payroll run closes on {deadline}. Our records show your banking details have not been confirmed since the last system migration.\n\nConfirm your deposit details: {link}\n\nIf nothing has changed, you still need to confirm once so the payment is released.\n\nPayroll Services\n{company}",
+        "{first_name},\n\nBefore we can release the {month} payment, please confirm the account on file. Unconfirmed records are held until the next cycle.\n\nConfirm here: {link}\n\n— Payroll Operations"
+      ],
+      "vars": ["first_name", "company", "month", "deadline", "link"],
+      "urgency": "high",
+      "red_flags": [
+        "financial action requested by email",
+        "lookalike payroll domain",
+        "request to re-enter banking credentials"
+      ],
+      "success_metric": "credential capture; secondary objective is a follow-on bank-detail change",
+      "notes": "Most effective in the last week of a pay cycle. Never follow through with an actual payment change; the objective is access and detection measurement."
+    },
+    {
+      "id": "vendor-remittance-change",
+      "name": "Vendor: remittance details update",
+      "channel": "email",
+      "objective": "payment_change",
+      "persona": {
+        "name": "Accounts Receivable",
+        "title": "Billing",
+        "team": "Finance",
+        "sender_domain_hint": "billing"
+      },
+      "subject_variants": [
+        "Updated remittance details — invoice {invoice}",
+        "Please update our banking details for future invoices",
+        "Invoice {invoice}: payment instructions attached"
+      ],
+      "body_variants": [
+        "Hello,\n\nFollowing our banking provider migration, please update the remittance details for {vendor} on invoice {invoice}. The amount and terms are unchanged.\n\nThe updated instructions are on our supplier portal: {link}\n\nPlease confirm once the vendor record has been amended so we can close the ticket.\n\nRegards,\n{sender_name}\n{vendor}",
+        "Hi,\n\nInvoice {invoice} remains outstanding. Our account details changed on {deadline}; payments sent to the old account will be returned.\n\nSupplier banking confirmation: {link}\n\nThanks,\n{sender_name}"
+      ],
+      "vars": ["invoice", "vendor", "deadline", "link", "sender_name"],
+      "urgency": "medium",
+      "red_flags": [
+        "banking change requested by email",
+        "domain registered recently",
+        "reply-to differs from From",
+        "urgency tied to an existing invoice"
+      ],
+      "success_metric": "reply or portal click from AP/finance; process-gap evidence for the report",
+      "notes": "This is the BEC idiom. In an authorized engagement the deliverable is the control gap (no callback verification), not the money."
+    },
+    {
+      "id": "hr-policy-ack",
+      "name": "HR: policy acknowledgement",
+      "channel": "email",
+      "objective": "credential_capture",
+      "persona": {
+        "name": "People Operations",
+        "title": "HR Compliance",
+        "team": "People Operations",
+        "sender_domain_hint": "hr"
+      },
+      "subject_variants": [
+        "Reminder: acknowledge the {policy} by {deadline}",
+        "Mandatory: {policy} acknowledgement",
+        "[Action required] Updated {policy}"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\nOur {policy} has been updated. All employees must acknowledge the new version by {deadline}.\n\nRead and acknowledge: {link}\n\nAcknowledging takes under a minute and is tracked for compliance reporting.\n\nPeople Operations\n{company}",
+        "{first_name},\n\nThe updated {policy} is now in force. Your acknowledgement is outstanding.\n\nOpen the policy and confirm: {link}\n\nManagers receive a completion report on {deadline}.\n\n— {persona_team}"
+      ],
+      "vars": ["first_name", "company", "policy", "deadline", "link", "persona_team"],
+      "urgency": "medium",
+      "red_flags": [
+        "policy hosted off the intranet",
+        "compliance threat in the subject line",
+        "acknowledgement requires a password re-entry"
+      ],
+      "success_metric": "credential capture; broad, low-suspicion coverage across departments",
+      "notes": "Best broad-reach pretext. Use when the objective is measuring organisational susceptibility rather than a specific foothold."
+    },
+    {
+      "id": "calendar-reschedule",
+      "name": "Calendar: meeting reschedule",
+      "channel": "email",
+      "objective": "credential_capture",
+      "persona": {
+        "name": "{sender_name}",
+        "title": "Executive Assistant",
+        "team": "Office of the CEO",
+        "sender_domain_hint": "calendar"
+      },
+      "subject_variants": [
+        "Rescheduling: {meeting}",
+        "Updated invitation: {meeting}",
+        "Can we move {meeting}?"
+      ],
+      "body_variants": [
+        "Hi {first_name},\n\n{sender_name} asked me to move {meeting} to {deadline}. The invitation has been updated — please accept the new time so the room is released.\n\nView updated invitation: {link}\n\nThanks,\n{sender_name}\nExecutive Assistant",
+        "{first_name},\n\nApologies for the churn — {meeting} needs to move. New time is {deadline}.\n\nAccept the updated invite: {link}\n\nIf that clashes, reply with two windows that work.\n\n{sender_name}"
+      ],
+      "vars": ["first_name", "sender_name", "meeting", "deadline", "link"],
+      "urgency": "medium",
+      "red_flags": [
+        "calendar link leads to a login page",
+        "sender name does not match the account",
+        "meeting details are vague"
+      ],
+      "success_metric": "click-through and credential capture from executive support staff",
+      "notes": "Low-friction for assistants, who process high volumes of calendar mail. A calendar invite with a real .ics improves credibility."
+    },
+    {
+      "id": "vishing-helpdesk-reset",
+      "name": "Vishing: helpdesk password reset",
+      "channel": "voice",
+      "objective": "account_takeover",
+      "persona": {
+        "name": "{caller_name}",
+        "title": "Employee",
+        "team": "Field Sales",
+        "sender_domain_hint": ""
+      },
+      "subject_variants": [],
+      "body_variants": [],
+      "vars": ["caller_name", "target_name", "employee_id", "manager_name", "phone_ext"],
+      "urgency": "high",
+      "red_flags": [
+        "caller cannot verify identity through a second channel",
+        "reset pushed to an unverified device",
+        "pressure to bypass the standard script"
+      ],
+      "success_metric": "password reset completed and temporary credential used from an authorized test host",
+      "notes": "Voice pretext, executed by the operator against the service desk. Objective is to test the reset workflow, not to harass an individual: one call, documented, no persistence.",
+      "vishing": {
+        "opening": "Hi, this is {caller_name} from the field sales team — I'm locked out of my account after a phone replacement and I have a customer call in twenty minutes.",
+        "stage_1_identity": "Give the employee ID, manager name and office extension when asked. If the agent asks for a callback number, give the extension and offer to hold.",
+        "stage_2_objection_verification": "When told verification will be by callback, say the desk line is unreachable from the field and ask whether a manager approval by email would satisfy the policy.",
+        "stage_3_objection_mfa": "If MFA is enforced, state the old phone is with a repair shop and ask for a temporary bypass or a new enrollment link to a 'replacement' device.",
+        "stage_4_escalation": "If refused, accept the refusal cleanly, thank the agent and end the call. Record the outcome — a refusal is a successful control test.",
+        "close": "Confirm the temporary password delivery method, note the agent name and the time, and hang up.",
+        "rules": [
+          "one call per target, no repeat attempts on the same agent",
+          "never threaten, never impersonate law enforcement or a real named employee",
+          "stop immediately if the agent becomes distressed"
+        ]
+      }
+    },
+    {
+      "id": "smishing-delivery",
+      "name": "SMS: courier delivery failure",
+      "channel": "sms",
+      "objective": "credential_capture",
+      "persona": {
+        "name": "Courier",
+        "title": "Delivery",
+        "team": "Logistics",
+        "sender_domain_hint": "delivery"
+      },
+      "subject_variants": [],
+      "body_variants": [
+        "{company}: your parcel could not be delivered. Reschedule within 24h: {link}",
+        "Delivery failed for your {company} office parcel. Confirm address: {link}"
+      ],
+      "vars": ["company", "link"],
+      "urgency": "high",
+      "red_flags": [
+        "short link on an SMS",
+        "parcel you are not expecting",
+        "small unpaid fee"
+      ],
+      "success_metric": "mobile click-through; credential capture on mobile user agent",
+      "notes": "Only where the RoE authorizes sms. Mobile pages must be responsive and use the same IdP clone."
+    },
+    {
+      "id": "usb-drop",
+      "name": "Physical: labeled USB drop",
+      "channel": "physical",
+      "objective": "payload_execution",
+      "persona": {
+        "name": "Consultant",
+        "title": "External auditor",
+        "team": "Audit",
+        "sender_domain_hint": ""
+      },
+      "subject_variants": [],
+      "body_variants": [
+        "CONFIDENTIAL — {engagement} audit working papers. If found, please return to reception."
+      ],
+      "vars": ["engagement"],
+      "urgency": "low",
+      "red_flags": [
+        "unknown removable media in a car park or lobby",
+        "label creates urgency or curiosity",
+        "autorun or shortcut file on the root"
+      ],
+      "success_metric": "device insertion and execution callback",
+      "notes": "Label the device with a plausible engagement name and a return instruction. Drop in the smoking area and lobby, never in a secured area without physical authorization. Lure payload is a signed-out HTA or LNK that calls the stager."
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "engagement": "ACME-RT-2026-014",
+  "client": "Acme Holdings",
+  "authorized_by": "Jane Doe, CISO",
+  "authorization_ref": "SOW-2026-014",
+  "window": {
+    "start": "2026-01-12T08:00:00+00:00",
+    "end": "2026-12-31T18:00:00+00:00"
+  },
+  "send_hours": {
+    "start": "08:00",
+    "end": "18:00",
+    "tz_offset": 0
+  },
+  "allowed_domains": [
+    "acme.example"
+  ],
+  "allowed_hosts": [
+    "*.acme.example",
+    "vpn.acme.example"
+  ],
+  "allowed_cidrs": [
+    "10.20.0.0/16"
+  ],
+  "denied_hosts": [
+    "payroll.acme.example",
+    "*.hr.acme.example"
+  ],
+  "channels": [
+    "email",
+    "sms",
+    "voice",
+    "physical",
+    "usb"
+  ],
+  "max_recipients": 250,
+  "max_rate_per_minute": 20,
+  "forbidden_actions": [
+    "destructive_payload",
+    "dos"
+  ],
+  "contacts": [
+    "soc@acme.example"
+  ]
+}

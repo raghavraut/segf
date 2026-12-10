@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Local engagement state — never publish
+.segf/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.pem
+*.key
+.env
+dkim_private*.pem
+beacon_state*.json
+state*.json
+*.tmp
+
+# Tooling
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

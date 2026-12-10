@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in to {{ brand }}</title>
+<style>
+  :root { --accent: {{ accent | default('#0f6cbd') }}; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:#f2f2f2; font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  .card { width:100%; max-width:440px; background:#fff; padding:44px 44px 32px;
+          box-shadow:0 2px 6px rgba(0,0,0,.12); border-radius:4px; }
+  .brand { font-weight:600; font-size:20px; color:#1b1b1b; margin-bottom:6px; }
+  .product { font-size:13px; color:#616161; margin-bottom:28px; }
+  h1 { font-size:24px; font-weight:600; margin:0 0 20px; color:#1b1b1b; }
+  label { display:block; font-size:13px; color:#1b1b1b; margin-bottom:6px; }
+  input[type=email], input[type=password], input[type=text] {
+    width:100%; padding:10px 12px; font-size:15px; border:1px solid #8a8886; border-radius:2px;
+    margin-bottom:16px; outline:none; }
+  input:focus { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .row { display:flex; justify-content:space-between; align-items:center; font-size:13px; margin-bottom:22px; }
+  a { color:var(--accent); text-decoration:none; }
+  button { width:100%; padding:11px; background:var(--accent); color:#fff; border:0; border-radius:2px;
+           font-size:15px; font-weight:600; cursor:pointer; }
+  button:hover { filter:brightness(.92); }
+  .err { background:#fde7e9; border:1px solid #f1707b; color:#a4262c; font-size:13px;
+         padding:10px 12px; border-radius:2px; margin-bottom:16px; }
+  .foot { margin-top:26px; font-size:12px; color:#616161; }
+  .foot a { color:#616161; text-decoration:underline; }
+  @media (max-width:480px) { .card { padding:28px 22px; box-shadow:none; min-height:100vh; } }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="brand">{{ brand }}</div>
+  <div class="product">{{ product | default('Sign in') }}</div>
+  <h1>{{ heading | default('Sign in') }}</h1>
+  {% if error %}<div class="err">{{ error }}</div>{% endif %}
+  <form method="post" action="{{ action }}">
+    <input type="hidden" name="t" value="{{ token }}">
+    <label for="login">Email or username</label>
+    <input id="login" name="login" type="text" autocomplete="username" value="{{ user_email }}" required autofocus>
+    <label for="pass">Password</label>
+    <input id="pass" name="password" type="password" autocomplete="current-password" required>
+    <div class="row"><span></span><a href="{{ help_url | default('#') }}">Can't access your account?</a></div>
+    <button type="submit">Sign in</button>
+  </form>
+  <div class="foot">{{ footer | default('Your account is protected by your organisation\'s sign-in policy.') }}</div>
+</div>
+</body>
+</html>

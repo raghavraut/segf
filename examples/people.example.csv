@@ -1,0 +1,6 @@
+name,email,title,dept,manager,seniority
+Jordan Ellis,jordan.ellis@acme.example,IT Support Analyst,IT,priya.raman@acme.example,4
+Priya Raman,priya.raman@acme.example,Help Desk Lead,IT,ops.director@acme.example,7
+Marcus Webb,marcus.webb@acme.example,Accounts Payable Clerk,Finance,finance.mgr@acme.example,5
+Elena Vasquez,elena.vasquez@acme.example,DevOps Engineer,Engineering,cto@acme.example,6
+Tom Becker,tbecker@acme.example,HR Coordinator,HR,hr.director@acme.example,3

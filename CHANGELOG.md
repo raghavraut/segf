@@ -5,6 +5,21 @@ All notable changes to SEF are recorded here. Versioning follows
 both `pyproject.toml` and `segf/__init__.py` (`__version__`), guarded by a
 smoke-suite sync check.
 
+## [1.3.1] — identity-leak hardening
+
+- Neutralized framework-branded artifacts: binding cookies renamed
+  (`segf_aitm`→`vid`, `segf_t`→`vt`) and the AiTM binding cookie is now
+  stripped from upstream-bound Cookie headers (it previously reached the IdP);
+  persistence scheduled tasks renamed `SEFBeacon`→`SessionSync` (PS/C#/Python
+  implants, neutral state/file names, C# class renamed); DKIM selector default
+  `segf1`→`s1`.
+- SMTP HELO never falls back to the operator hostname (sender domain or neutral).
+- Recon HTTP honours `SEGF_EGRESS_PROXY` so collection does not originate
+  from the operator host IP.
+- Live CLI commands warn when no egress proxy is configured (direct-egress
+  attribution reminder).
+- Smoke suite: 158 checks (section 23 identity-leak regressions).
+
 ## [1.3.0] — autonomous operations
 
 - Closed-loop autonomy layer (`segf/autonomy/`): event-driven orchestrator

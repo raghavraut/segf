@@ -311,6 +311,8 @@ def cmd_phish_send(args) -> int:
     from .net.smtp import SmtpConfig
     from .phish.sender import send_campaign
     scope = _scope(args)
+    if getattr(args, "live", False):
+        _warn_direct_egress("live mail delivery (SMTP relay connections and Received headers)")
     store = _store(args)
     smtp_password = args.smtp_password or ""
     if getattr(args, "smtp_password_env", ""):
@@ -355,6 +357,7 @@ def cmd_phish_links(args) -> int:
 # --------------------------------------------------------------------------- landing / aitm
 def cmd_landing_serve(args) -> int:
     from .phish.landing import Landing, LandingConfig
+    _warn_direct_egress("landing server (run behind the VPS/Caddy, not from a personal connection)")
     store = _store(args)
     engagement_name = getattr(args, "engagement", "") or ""
     if getattr(args, "scope", None):
@@ -407,6 +410,7 @@ def cmd_aitm_serve(args) -> int:
     scope = _scope(args)
     scope.check_live_authorization(args.authorization or "")
     scope.check_window()
+    _warn_direct_egress("AiTM proxy (victim traffic egresses via this host unless --egress-proxy is set)")
     upstream_host = urllib_host(args.upstream)
     if not upstream_host:
         raise SystemExit("--upstream must include a hostname")
@@ -503,6 +507,7 @@ def cmd_aitm_replay(args) -> int:
 def cmd_c2_serve(args) -> int:
     from .c2.protocol import psk_from
     from .c2.server import C2
+    _warn_direct_egress("C2 listener (beacon source IPs terminate here; run behind the VPS/Caddy)")
     store = _store(args)
     certfile, keyfile = args.cert or "", args.key or ""
     if certfile.startswith("auto:"):
@@ -702,6 +707,15 @@ def cmd_infra_deploy(args) -> int:
 
 
 # --------------------------------------------------------------------------- oauth / devicecode / tokenops
+def _warn_direct_egress(what: str) -> None:
+    """Identity-separation reminder: without an egress proxy/VPS, live traffic
+    originates from THIS host's IP and is attributable to it."""
+    if not os.environ.get("SEGF_EGRESS_PROXY", ""):
+        print(f"warning: {what} will originate from this host's IP (no SEGF_EGRESS_PROXY set). "
+              "Run live actions from the operator VPS and/or configure a residential egress proxy "
+              "if operator-IP attribution matters.", file=sys.stderr)
+
+
 def _oauth_provider(args):
     from .identity.providers import make_provider
     return make_provider(getattr(args, "provider", "microsoft") or "microsoft",
@@ -1116,7 +1130,7 @@ def _autonomy_drivers(args, scope, store: Store, *, live: bool) -> dict:
         if getattr(args, "dkim_key", ""):
             from .net.dkim import DKIMSigner
             dkim = DKIMSigner(domain=getattr(args, "sender_domain", "") or "it-service.example",
-                              selector=getattr(args, "dkim_selector", "segf1"),
+                              selector=getattr(args, "dkim_selector", "s1"),
                               private_key_pem=Path(args.dkim_key).read_bytes())
         sender_domain = getattr(args, "sender_domain", "") or "it-service.example"
         drivers["email"] = EmailDriver(
@@ -1461,7 +1475,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--direct-mx", action="store_true", help="deliver direct to recipient MX:25 instead of the configured relay")
     w.add_argument("--strict-mail", action="store_true", help="abort live send if sender-domain preflight reports issues")
     w.add_argument("--smtp-password-env", default="", help="env var holding the relay password")
-    w.add_argument("--dkim-key"); w.add_argument("--dkim-domain", default=""); w.add_argument("--dkim-selector", default="segf1")
+    w.add_argument("--dkim-key"); w.add_argument("--dkim-domain", default=""); w.add_argument("--dkim-selector", default="s1")
     w = phadd("links", cmd_phish_links); w.add_argument("name"); w.add_argument("--base-url", required=True); w.add_argument("--out", required=True)
 
     # landing
@@ -1609,7 +1623,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--smtp-host", default="127.0.0.1"); q.add_argument("--smtp-port", type=int, default=25)
     q.add_argument("--smtp-security", default="none", choices=["none", "starttls", "ssl"])
     q.add_argument("--smtp-user", default=""); q.add_argument("--smtp-password-env", default=""); q.add_argument("--helo", default="")
-    q.add_argument("--dkim-key", default=""); q.add_argument("--dkim-selector", default="segf1")
+    q.add_argument("--dkim-key", default=""); q.add_argument("--dkim-selector", default="s1")
     q.add_argument("--imap-host", default=""); q.add_argument("--imap-user", default=""); q.add_argument("--imap-password-env", default="")
     q.add_argument("--chat-webhook-env", default="SEGF_CHAT_WEBHOOK"); q.add_argument("--teams-token-id", type=int, default=0)
     q.add_argument("--simulate", default="", help="JSON file of scripted inbound replies (lab)")
@@ -1693,7 +1707,7 @@ def build_parser() -> argparse.ArgumentParser:
     dp = sub.add_parser("dkim", help="DKIM keys")
     dsp = dp.add_subparsers(dest="dkim_cmd")
     s = dsp.add_parser("genkey"); s.set_defaults(func=cmd_dkim_genkey)
-    s.add_argument("--domain", default="example.invalid"); s.add_argument("--selector", default="segf1")
+    s.add_argument("--domain", default="example.invalid"); s.add_argument("--selector", default="s1")
     s.add_argument("--bits", type=int, default=2048); s.add_argument("--out")
 
     # infra
@@ -1702,7 +1716,7 @@ def build_parser() -> argparse.ArgumentParser:
     def iadd(name, fn, **kw):
         q = isp.add_parser(name, **kw); q.set_defaults(func=fn); return q
     q = iadd("plan", cmd_infra_plan)
-    q.add_argument("domain"); q.add_argument("--ip", default=""); q.add_argument("--selector", default="segf1")
+    q.add_argument("domain"); q.add_argument("--ip", default=""); q.add_argument("--selector", default="s1")
     q.add_argument("--out-dir", required=True); q.add_argument("--landing-domain"); q.add_argument("--aitm-domain")
     q.add_argument("--c2-domain"); q.add_argument("--email")
     q = iadd("health", cmd_infra_health); q.add_argument("domain")
@@ -1714,7 +1728,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--method", default="standalone", choices=["standalone", "webroot", "dns"])
     q.add_argument("--dns-plugin", default="")
     q = iadd("deploy", cmd_infra_deploy, help="write Caddyfile + systemd units + install/teardown scripts")
-    q.add_argument("domain"); q.add_argument("--ip", default=""); q.add_argument("--selector", default="segf1")
+    q.add_argument("domain"); q.add_argument("--ip", default=""); q.add_argument("--selector", default="s1")
     q.add_argument("--out-dir", required=True); q.add_argument("--landing-domain"); q.add_argument("--aitm-domain")
     q.add_argument("--c2-domain"); q.add_argument("--email"); q.add_argument("--campaign"); q.add_argument("--upstream", default="")
 

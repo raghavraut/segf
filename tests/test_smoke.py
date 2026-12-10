@@ -251,7 +251,7 @@ def main() -> int:
     plan = make_plan("login-acme.example", host_ip="203.0.113.10", scope=scope)
     zone = plan.zone_text()
     check("infra zone has SPF/DMARC/DKIM",
-          "v=spf1" in zone and "v=DMARC1; p=reject" in zone and "segf1._domainkey" in zone)
+          "v=spf1" in zone and "v=DMARC1; p=reject" in zone and "s1._domainkey" in zone)
     written = plan.write_all(tmp / "infra", landing_domain="login-acme.example", c2_domain="cdn-acme.example")
     check("infra artefacts written", all(Path(v).exists() for v in written.values()))
 
@@ -390,7 +390,7 @@ def main() -> int:
           _px._rewrite_url("https://account.activedirectory.windowsazure.com/oauth2/authorize", _ctx)
           == "https://sts.example.com/oauth2/authorize")
     check("aitm jar key binds entry token",
-          _px._jar_key(("203.0.113.9", 1), {"cookie": "segf_aitm=tok123456789"}) == "tok123456789")
+          _px._jar_key(("203.0.113.9", 1), {"cookie": "vid=tok123456789"}) == "tok123456789")
     check("aitm jar key falls back to XFF",
           _px._jar_key(("127.0.0.1", 1), {"x-forwarded-for": "198.51.100.4"}) == "198.51.100.4")
     _cert, _key = ensure_cert(["*.example.com", "example.com"], tmp / "certs2")
@@ -1114,6 +1114,68 @@ def main() -> int:
         _collect22.dns_inventory = _orig_dns22  # type: ignore[assignment]
         _collect22.subdomains_crtsh = _orig_crt22  # type: ignore[assignment]
         _collect22.github_commit_emails = _orig_gh22  # type: ignore[assignment]
+
+    # 23. Identity-leak hardening (1.3.1): cookies, task names, selectors, HELO, recon egress
+    from segf.aitm.proxy import Proxy as _Proxy23
+    _stripped23 = _Proxy23._strip_binding_cookie("vid=tok123; session=xyz; ESTSAUTH=q")
+    check("binding cookie stripped before upstream", _stripped23 == "session=xyz; ESTSAUTH=q")
+    _land23 = Landing(store, LandingConfig(campaign="mfa-wave-1", engagement=scope.engagement,
+                                           host="127.0.0.1", port=18108))
+    _land23.start(); time.sleep(0.4)
+    try:
+        import socket as _sock23
+        _s23 = _sock23.create_connection(("127.0.0.1", 18108), timeout=5)
+        _s23.settimeout(2)
+        _s23.sendall(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        _resp23 = b""
+        try:
+            while True:
+                _chunk23 = _s23.recv(4096)
+                if not _chunk23:
+                    break
+                _resp23 += _chunk23
+        except (TimeoutError, _sock23.timeout):
+            pass
+        _s23.close()
+        check("http server header carries no python version",
+              b"Python" not in _resp23 and b"Server:" in _resp23)
+        _st23, _body23 = http_get(f"http://127.0.0.1:18108/t/{_tok_a}")
+        check("landing cookie renamed neutrally", _st23 in (200, 302))
+    finally:
+        _land23.server.stop()
+    check("landing cookie name has no framework brand",
+          "segf_t" not in (_land23._token_cookie("abc") or "") and _land23._token_cookie("abc").startswith("vt="))
+    from segf.c2.psbeacon import ps_beacon_script as _ps_script23
+    _ps_text23 = _ps_script23("https://cdn.example.com", psk_from("ident-test-psk"))
+    check("ps beacon persistence renamed", "SEFBeacon" not in _ps_text23 and "SessionSync" in _ps_text23)
+    _cs_text23 = _render_cs20("https://cdn.example.com", psk_from("ident-test-psk"))
+    check("cs beacon identity renamed", "SegfBeacon" not in _cs_text23 and "SEFBeacon" not in _cs_text23
+          and "session_sync.json" in _cs_text23)
+    import inspect as _inspect23
+    from segf.infra.provision import make_plan as _make_plan23
+    check("default dkim selector neutral", _inspect23.signature(_make_plan23).parameters["selector"].default == "s1")
+    _smtp_text23 = Path(_root19 / "segf" / "net" / "smtp.py").read_text(encoding="utf-8")
+    check("smtp helo never leaks hostname", "getfqdn" not in _smtp_text23)
+    _orig_req_get23 = _collect22.requests.get
+    _captured23: dict = {}
+
+    def _fake_get23(url, **kw):
+        _captured23.update(kw)
+        return _types22.SimpleNamespace(status_code=200, headers={})
+
+    _collect22.requests.get = _fake_get23  # type: ignore[assignment]
+    _saved_egress23 = os.environ.get("SEGF_EGRESS_PROXY", "")
+    os.environ["SEGF_EGRESS_PROXY"] = "http://127.0.0.1:18089"
+    try:
+        _collect22._http("http://127.0.0.1:9/x")
+        check("recon http honours egress proxy env",
+              bool(_captured23.get("proxies")) and "18089" in str(_captured23["proxies"]))
+    finally:
+        _collect22.requests.get = _orig_req_get23  # type: ignore[assignment]
+        if _saved_egress23:
+            os.environ["SEGF_EGRESS_PROXY"] = _saved_egress23
+        else:
+            os.environ.pop("SEGF_EGRESS_PROXY", None)
 
     print()
     if FAILURES:

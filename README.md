@@ -102,7 +102,7 @@ the same code on an operator VPS in front of the real identity provider:
    (certbot) and `--cert auto:<domain>` on each service.
 3. **Mail that authenticates.** Sender domain is operator-owned and separate
    from the target and landing domains. `segf mail-check <sender-domain>
-   --selector segf1` verifies SPF/DKIM/DMARC alignment before you send;
+   --selector s1` verifies SPF/DKIM/DMARC alignment before you send;
    `phish send --live --sender-domain <domain> --dkim-key ... --smtp-host
    <relay> --smtp-port 587 --smtp-security starttls --smtp-password-env
    SEGF_SMTP_PASS --strict-mail` signs with aligned DKIM and refuses
@@ -306,6 +306,34 @@ provisioning (aged domains, numbers, residential egress) stays an
 operator checklist the planner emits — the framework still never
 registers accounts or buys numbers.
 
+## Identity separation (operator OpSec)
+
+The framework is designed so live traffic does not carry operator identity:
+
+- **No framework-branded artifacts on the wire or endpoint:** binding cookies
+  use neutral names (`vid`/`vt`) and are stripped before anything is forwarded
+  to the real IdP; persistence installs as a `SessionSync` scheduled task;
+  DKIM selectors default to `s1`; SMTP HELO is the sender domain (never the
+  operator hostname); HTTP servers answer as `nginx` with no Python version.
+- **Egress discipline:** live commands warn when `SEGF_EGRESS_PROXY` is unset.
+  Run landing/AiTM/C2 from the VPS kit (Caddy front), route TokenOps/AiTM/recon
+  HTTP through the residential egress template, and send mail via the aligned
+  relay or direct-to-MX from the VPS — never from a personal connection.
+- **Residuals you own:** DNS lookups go to public resolvers (1.1.1.1 etc.), so
+  your resolver sees the queried names; Let's Encrypt certificates land in
+  CT logs under the lookalike domain (normal — CT is public for everyone);
+  TLS/client fingerprints (JA3, HTTP/TLS stack quirks) can still characterize
+  tooling even when IPs don't identify you; and IdP-side logs will always show
+  *that* an attack happened — separation protects *who*, not *whether*.
+- Keep the engagement DB (`~/.segf/segf.db`, `0600`) and VPS credentials off
+  personal accounts; the DB is the one place operator and target data meet.
+
+Before pointing the framework at a real (authorized) target, provide the signed
+scope file (see `examples/scope.real.template.json`: engagement, client,
+authorizer, window, allowed domains/hosts incl. IdP hosts, channels,
+`min_infra_age_days`) and confirm the VPS + egress setup — the framework
+refuses every live action that doesn't pass that gate.
+
 ## Scope file
 
 See `examples/scope.example.json` (lab) or `examples/scope.real.template.json` (live IdP hosts pre-listed for AiTM). Mandatory: `engagement`, `client`,
@@ -329,7 +357,7 @@ systems you are contracted to test, within the signed RoE.
 ## Tests
 
 ```bash
-python tests/test_smoke.py     # 149 checks, loopback only, temp DB (incl. live PS/C# beacon, fake-IdP device-code/consent, fake-Graph playbook, autonomous-loop simulator, AiTM/DNS flows where the host allows)
+python tests/test_smoke.py     # 158 checks, loopback only, temp DB (incl. live PS/C# beacon, fake-IdP device-code/consent, fake-Graph playbook, autonomous-loop simulator, identity-leak regressions, AiTM/DNS flows where the host allows)
 ```
 
 Covers scope gates, import/scoring, DNS codec, DKIM, pretext rendering,

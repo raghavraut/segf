@@ -27,7 +27,7 @@ class InfraPlan:
     domain: str                 # lookalike domain operated for the engagement
     host_ip: str="";            # operator VPS public IP (A record value)
     mail_host: str = "mail"
-    selector: str = "segf1"
+    selector: str = "s1"
     landing_port: int = 8080
     aitm_port: int = 8443
     c2_port: int = 9443
@@ -211,7 +211,7 @@ def dkim_keypair() -> tuple[str, str]:
     return generate_keypair()
 
 
-def make_plan(domain: str, *, host_ip: str = "", selector: str = "segf1",
+def make_plan(domain: str, *, host_ip: str = "", selector: str = "s1",
               scope: Scope | None = None, generate_dkim: bool = True) -> InfraPlan:
     pem, _record = generate_keypair() if generate_dkim else ("", "")
     plan = InfraPlan(domain=domain, host_ip=host_ip, selector=selector,

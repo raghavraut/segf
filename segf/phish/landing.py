@@ -162,7 +162,7 @@ class Landing:
     # ------------------------------------------------------------------ helpers
     def _token(self, req: Request, params: dict[str, str]) -> str:
         return (params.get("token") or req.query.get("t", [""])[0]
-                or req.cookies.get("segf_t", ""))
+                or req.cookies.get("vt", ""))
 
     def _target(self, tok: str) -> dict[str, Any] | None:
         target = self.store.target_by_token(tok) if tok else None
@@ -203,7 +203,7 @@ class Landing:
 
     def _token_cookie(self, tok: str) -> str:
         secure = "; Secure" if self.cfg.external_base.startswith("https") else ""
-        return f"segf_t={tok}; Path=/; HttpOnly; SameSite=Lax{secure}"
+        return f"vt={tok}; Path=/; HttpOnly; SameSite=Lax{secure}"
 
     def _link(self, tok: str) -> str:
         base = self.cfg.external_base.rstrip("/") or f"http://{self.cfg.host}:{self.cfg.port}"

@@ -65,7 +65,7 @@ def check_sender_domain(domain: str, *, selector: str = "", dkim_domain: str = "
     spf_r = _dns.spf(domain, server) if domain else {"record": "", "policy": "none"}
     dmarc_r = _dns.dmarc(domain, server) if domain else {"record": "", "policy": "none", "pct": "100"}
     mx_r = _dns.mx(domain, server) if domain else []
-    dkim_r = _dns.dkim(dkim_domain or domain, selector or "segf1", server) if domain else {
+    dkim_r = _dns.dkim(dkim_domain or domain, selector or "s1", server) if domain else {
         "has_key": False, "record": "", "key_bits": 0, "name": ""}
     aligned = dmarc_aligned(domain, dkim_domain) if dkim_domain else True
 

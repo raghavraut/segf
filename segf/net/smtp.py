@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import smtplib
-import socket
 import ssl
 import time
 from dataclasses import dataclass
@@ -55,7 +54,9 @@ class SmtpClient:
                 self.sock = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=cfg.timeout, context=ctx)
             else:
                 self.sock = smtplib.SMTP(cfg.host, cfg.port, timeout=cfg.timeout)
-            helo_name = cfg.helo or socket.getfqdn() or "localhost"
+            # Never leak the operator hostname: HELO defaults to a neutral name;
+            # callers that know the sender domain pass it explicitly.
+            helo_name = cfg.helo or "localhost"
             code, resp = self.sock.ehlo(helo_name)
             if code >= 400:
                 raise SmtpError(f"EHLO rejected: {code} {resp!r}")

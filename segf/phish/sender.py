@@ -272,7 +272,12 @@ def send_campaign(store: Store, scope: Scope, campaign_name: str, *,
         nonlocal default_client
         if not direct_mx:
             if default_client is None:
-                default_client = SmtpClient(smtp)
+                cfg_obj = smtp
+                if not cfg_obj.helo:
+                    import dataclasses as _dc
+
+                    cfg_obj = _dc.replace(cfg_obj, helo=env_domain or "localhost")
+                default_client = SmtpClient(cfg_obj)
                 default_client.connect()
             return default_client
         from ..net.dns import mx as _mx

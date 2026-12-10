@@ -85,7 +85,7 @@ class EmailDriver:
             "password": os.environ.get(self.smtp_config.get("password_env", ""), "")
             if self.smtp_config.get("password_env") else self.smtp_config.get("password", ""),
             "security": self.smtp_config.get("security", "none"),
-            "helo": self.smtp_config.get("helo", ""),
+            "helo": self.smtp_config.get("helo", "") or domain,
         })
         client = SmtpClient(cfg)
         client.connect()

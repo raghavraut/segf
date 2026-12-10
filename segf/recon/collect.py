@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -63,13 +64,19 @@ def _http(url: str, *, params: dict | None = None, headers: dict | None = None,
     h = {"User-Agent": ua(), "Accept": "*/*"}
     if headers:
         h.update(headers)
+    # Route collection traffic through the operator egress proxy when set, so
+    # recon does not originate from the operator host's own IP.
+    from ..util import proxies_dict, resolve_egress_proxy
+
+    _px_url, _ = resolve_egress_proxy(os.environ.get("SEGF_EGRESS_PROXY", ""))
+    proxies = proxies_dict(_px_url)
     for attempt in range(retries + 1):
         wait = _HTTP_LIMITER.take()
         if wait:
             time.sleep(wait)
         try:
             r = requests.get(url, params=params, headers=h, timeout=timeout,
-                             allow_redirects=allow_redirects)
+                             allow_redirects=allow_redirects, proxies=proxies)
             if r.status_code == 429:
                 retry_after = r.headers.get("Retry-After", "")
                 try:
